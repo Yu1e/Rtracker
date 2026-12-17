@@ -91,7 +91,9 @@ class QuotesActivity : AppCompatActivity() {
         titleView = TextView(this).apply {
             text = "цитаты"; textSize = 22f; setTypeface(typeface, Typeface.BOLD); setTextColor(col(R.color.rt_ink))
         }
-        head.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
+        titleView.maxLines = 2
+        titleView.ellipsize = android.text.TextUtils.TruncateAt.END
+        root.addView(titleView, LinearLayout.LayoutParams(-1, -2))
         head.addView(TextView(this).apply {
             text = "＋ цитата"; textSize = 14f; setTextColor(col(R.color.rt_ink))
             setPadding(px(8f), px(8f), px(8f), px(8f))
@@ -103,10 +105,10 @@ class QuotesActivity : AppCompatActivity() {
             setOnClickListener {
                 if (quotes.isEmpty()) { toast("Цитат пока нет"); return@setOnClickListener }
                 try { pickFolder.launch(Prefs.exportFolder(this@QuotesActivity)) }
-                catch (e: Exception) { toast("Не открылось окно выбора папки: ${e.message}") }
+                catch (e: Exception) { toast("Не открылось окно выбора каталога: ${e.message}") }
             }
         })
-        root.addView(head)
+        root.addView(HorizontalScrollView(this).apply { addView(head) })
 
         // Поиск
         root.addView(EditText(this).apply {
@@ -222,7 +224,7 @@ class QuotesActivity : AppCompatActivity() {
             }
             setOnClickListener { edit(q) }
         }
-        card.addView(text(q.text, 15f, col(R.color.rt_ink)).apply { maxLines = 12; ellipsize = android.text.TextUtils.TruncateAt.END })
+        card.addView(text(q.text, 15f, col(R.color.rt_ink)))
         val meta = mutableListOf<String>()
         if (q.draft) meta += "● поправить"
         Quote.splitTags(q.tags).takeIf { it.isNotEmpty() }?.let { t -> meta += t.joinToString(" ") { "#$it" } }
@@ -238,7 +240,7 @@ class QuotesActivity : AppCompatActivity() {
     private fun edit(q: Quote) {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(20f), px(8f), px(20f), 0) }
         val etText = EditText(this).apply {
-            setText(q.text); textSize = 15f; minLines = 3; maxLines = 12
+            setText(q.text); textSize = 15f; minLines = 3
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         }
         val etTags = EditText(this).apply {
@@ -247,7 +249,7 @@ class QuotesActivity : AppCompatActivity() {
         box.addView(etText); box.addView(etTags)
         AlertDialog.Builder(this)
             .setTitle("цитата")
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Сохранить") { _, _ ->
                 val t = etText.text.toString().trim()
                 if (t.isEmpty()) { toast("Цитата пустая"); return@setPositiveButton }

@@ -253,12 +253,16 @@ class BookCoverView @JvmOverloads constructor(
         val author = item?.author ?: ""
         if (author.isNotBlank()) {
             authorPaint.color = col(R.color.rt_ink2)
-            val a = TextUtils.ellipsize(author, authorPaint, 118f, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(a, 20f, y - authorPaint.ascent(), authorPaint)
-            y += authorPaint.descent() - authorPaint.ascent() + 6f
+            val lines = StaticLayout.Builder.obtain(author, 0, author.length, authorPaint, 118)
+                .setIncludePad(false).setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).build()
+            canvas.save(); canvas.translate(20f, y); lines.draw(canvas); canvas.restore()
+            y += lines.height + 5f
         }
         val tl = titleLayout ?: buildTitle(item?.title ?: emptyText, item != null).also { titleLayout = it }
-        canvas.save(); canvas.translate(20f, y); tl.draw(canvas); canvas.restore()
+        canvas.save(); canvas.translate(20f, y)
+        val scale = minOf(1f, (135f - y) / tl.height.coerceAtLeast(1))
+        canvas.scale(scale, scale)
+        tl.draw(canvas); canvas.restore()
 
         if (item != null) drawBand(canvas)
     }

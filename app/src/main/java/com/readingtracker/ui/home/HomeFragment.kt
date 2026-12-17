@@ -53,7 +53,6 @@ class HomeFragment : Fragment() {
         // Стопка, изгибы ляссе и призраки на полке — по-новому при каждом открытии
         b.bookCover.reshuffle()
         b.shelf.reshuffle()
-        b.streakGlass.reshuffle()
         // Книга со своими ляссе — над плитками: хвост, вышедший за книгу, лежит поверх стекла, а не под ним
         (b.bookCover.parent as View).translationZ = 1f
         b.bookCover.translationZ = 1f
@@ -217,7 +216,7 @@ class HomeFragment : Fragment() {
 
         // Дни подряд: витраж, после 30 дней — розетка у заголовка
         b.tvStreak.text = d.streak.toString()
-        b.streakGlass.set(d.streak)
+        b.streakGlass.set(d.streak, d.glassSeed)
         b.rosette.visibility = if (d.streak >= StainedGlassView.CELLS) View.VISIBLE else View.GONE
     }
 

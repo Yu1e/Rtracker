@@ -105,6 +105,20 @@ object StatsCalc {
         return if (n % 2 == 1) s[n / 2].toDouble() else (s[n / 2 - 1] + s[n / 2]) / 2.0
     }
 
+    /** Распределяем целые минуты один раз, до фильтрации по периоду. */
+    fun manualDays(book: Book, add: (LocalDate, Long) -> Unit) {
+        if (book.manualMinutes <= 0) return
+        val first = book.startDate.toDate()
+        val last = (book.endDate ?: book.startDate).toDate()
+        val days = (last.toEpochDay() - first.toEpochDay() + 1).coerceIn(1, 3660)
+        val base = book.manualMinutes / days
+        val extra = book.manualMinutes % days
+        for (i in 0 until days) {
+            val minutes = base + if (i < extra) 1L else 0L
+            if (minutes > 0) add(first.plusDays(i), minutes)
+        }
+    }
+
     fun compute(books: List<Book>, sessions: List<ReadingSession>, now: Long = System.currentTimeMillis()): Stats {
         val today = now.toDate()
         val booksById = books.associateBy { it.id }
@@ -129,30 +143,18 @@ object StatsCalc {
                 t = segEnd
             }
         }
+        // Ручное время имеет дату, но не время суток.
+        for (b in books) manualDays(b) { day, minutes ->
+            acc[day] = (acc[day] ?: 0.0) + minutes
+            accWeekday[day.dayOfWeek.value - 1] += minutes.toDouble()
+        }
         val dayMin = HashMap<LocalDate, Long>()
         for ((d, m) in acc) dayMin[d] = Math.round(m)
         val hourMin = LongArray(24) { Math.round(accHour[it]) }
         val weekdayMin = LongArray(7) { Math.round(accWeekday[it]) }
 
-        // Время, внесённое вручную, раскладывается поровну на дни книги (с начала до конца).
-        // Оно входит в суммы за неделю, месяц и год, но не в дни: теплокарту, стрик, «сегодня».
-        val periodAcc = HashMap<LocalDate, Double>()
-        for ((d0, m) in acc) periodAcc[d0] = m
-        for (b in books) {
-            if (b.manualMinutes <= 0) continue
-            val from = b.startDate.toDate()
-            var to = (b.endDate ?: b.startDate).toDate()
-            if (to.isBefore(from)) to = from
-            val days = (java.time.temporal.ChronoUnit.DAYS.between(from, to) + 1).coerceIn(1, 3660)
-            val per = b.manualMinutes.toDouble() / days
-            for (i in 0 until days) {
-                val dd = from.plusDays(i)
-                periodAcc[dd] = (periodAcc[dd] ?: 0.0) + per
-            }
-        }
-
         fun minutesBetween(from: LocalDate, toExclusive: LocalDate): Long =
-            Math.round(periodAcc.filterKeys { !it.isBefore(from) && it.isBefore(toExclusive) }.values.sum())
+            Math.round(acc.filterKeys { !it.isBefore(from) && it.isBefore(toExclusive) }.values.sum())
 
         val monthStart = today.withDayOfMonth(1)
         val nextMonth = monthStart.plusMonths(1)

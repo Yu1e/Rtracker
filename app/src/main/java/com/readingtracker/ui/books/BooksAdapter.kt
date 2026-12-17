@@ -13,16 +13,12 @@ import com.readingtracker.data.BookActions
 import com.readingtracker.databinding.ItemBookBinding
 import com.readingtracker.service.ManualTimer
 import com.readingtracker.ui.book.formatMinutes
-import java.text.SimpleDateFormat
-import java.util.*
 
 class BooksAdapter(
     private val onOpen: (Book) -> Unit,
     private val onStatusChange: (Book, String) -> Unit,
     private val onTimer: (Book) -> Unit
 ) : ListAdapter<Book, BooksAdapter.ViewHolder>(Diff()) {
-
-    private val fmt = SimpleDateFormat("d MMM yyyy", Locale("ru"))
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
         ViewHolder(ItemBookBinding.inflate(LayoutInflater.from(parent.context), parent, false))
@@ -41,10 +37,7 @@ class BooksAdapter(
             val rating = book.rating?.let { "  ·  ★ $it/10" } ?: ""
             b.tvStatus.text = status + rating
 
-            val dates = buildString {
-                append(fmt.format(Date(book.startDate)))
-                book.endDate?.let { append(" — ").append(fmt.format(Date(it))) }
-            }
+            val dates = com.readingtracker.export.Exporter.whenText(book)
             val days = BookActions.daysOnBook(book)
             b.tvMeta.text = "${book.appName}  ·  $dates  ·  дней: $days"
 

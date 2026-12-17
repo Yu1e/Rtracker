@@ -110,8 +110,11 @@ object QuoteOverlay {
             this@QuoteOverlay.pkg = pkg
             books = list; bookId = id; recentTags = tags; tagsText = ""
             dehyphen = QuoteCatcher.names[pkg] == "ЛитРес"
-            page = QuoteText.cleanPage(pageParas, dehyphen)
-            val r = QuoteText.locate(page, text)
+            val title = list.firstOrNull { it.id == id }?.title
+            val body = QuoteText.withoutHeader(pageParas, title)
+            page = QuoteText.cleanPage(body, dehyphen)
+            val whole = page.isNotBlank() && text == QuoteText.cleanPage(pageParas, dehyphen)
+            val r = if (whole) page.indices else QuoteText.locate(page, text)
             if (r != null) { s = r.first; e = r.last + 1; freeText = "" } else { s = -1; e = -1; freeText = text }
             strip = false; pagesAdded = 0
             buildCard(ctx)
@@ -153,15 +156,23 @@ object QuoteOverlay {
         buildStrip(ctx)
     }
 
-    private fun addPage(ctx: Context, atEnd: Boolean) {
-        val paras = QuoteCatcher.pageParagraphs(pkg)
-        val add = QuoteText.cleanPage(paras, dehyphen)
+    fun appendVisiblePage(paragraphs: List<String>) {
+        if (isCollecting) appCtx?.let { addPage(it, atEnd = true, paras = paragraphs) }
+    }
+
+    private fun addPage(ctx: Context, atEnd: Boolean, paras: List<String> = QuoteCatcher.pageParagraphs(pkg)) {
+        val title = books.firstOrNull { it.id == bookId }?.title
+        val add = QuoteText.cleanPage(QuoteText.withoutHeader(paras, title), dehyphen)
         if (add.isEmpty()) {
             toast(ctx, "Страница не видна трекеру: выдели следующий кусок и скопируй — он допишется")
             return
         }
         if (s < 0 && freeText.isNotBlank()) sync(freeText)
         val m = QuoteText.merge(page, add, atEnd)
+        if (m.text == page && s == 0 && e == page.length) {
+            toast(ctx, "Эта страница уже в цитате")
+            return
+        }
         if (s >= 0) {
             s += m.shift; e += m.shift
             page = m.text
@@ -264,7 +275,7 @@ object QuoteOverlay {
             setPadding(px(10f), px(8f), px(10f), px(8f))
             inputType = if (multi) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 else InputType.TYPE_CLASS_TEXT
-            if (multi) { minLines = 2; maxLines = 8; isVerticalScrollBarEnabled = true; gravity = Gravity.TOP or Gravity.START }
+            if (multi) { minLines = 2; maxLines = 14; isVerticalScrollBarEnabled = true; gravity = Gravity.TOP or Gravity.START }
             else isSingleLine = true
         }
 
@@ -377,13 +388,13 @@ object QuoteOverlay {
 
         // Кнопки
         val save = button("Сохранить", filled = true)
-        card.addView(save, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(12f) })
+
         val row2 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         val later = button("Поправлю потом", filled = false)
         val no = button("Не надо", filled = false)
         row2.addView(later, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(8f) })
         row2.addView(no, LinearLayout.LayoutParams(0, -2, 1f))
-        card.addView(row2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8f) })
+
 
         fun closeAll() { hideKeyboard(ctx, etText); hide(); currentTags = null }
         fun store(draft: Boolean) {
@@ -405,13 +416,21 @@ object QuoteOverlay {
         no.setOnClickListener { closeAll() }
         close.setOnClickListener { closeAll() }
 
-        // Длинная цитата не выталкивает кнопки за экран: карточка прокручивается
-        val scroll = ScrollView(ctx).apply { addView(card); isFillViewport = false }
-        val holder = LinearLayout(ctx).apply {
+        // Поля прокручиваются отдельно, действия остаются над клавиатурой.
+        val scroll = ScrollView(ctx).apply { addView(card) }
+        val holder = object : LinearLayout(ctx) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val limit = minOf(MeasureSpec.getSize(heightMeasureSpec), (resources.displayMetrics.heightPixels * 0.9f).toInt())
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(px(12f), px(8f), px(12f), px(8f))
-            addView(scroll, LinearLayout.LayoutParams(-1, -2))
+            background = GradientDrawable().apply { cornerRadius = 16 * d; setColor(p.bg) }
+            addView(scroll, LinearLayout.LayoutParams(-1, -2, 1f))
+            addView(save, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6f) })
+            addView(row2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(4f) })
         }
-        val maxH = (ctx.resources.displayMetrics.heightPixels * 0.8f).toInt()
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -420,11 +439,8 @@ object QuoteOverlay {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = px(24f)
+            y = px(8f)
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        }
-        holder.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-            if (v.height > maxH) { params.height = maxH; try { (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager).updateViewLayout(v, params) } catch (_: Exception) {} }
         }
         try {
             (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(holder, params)

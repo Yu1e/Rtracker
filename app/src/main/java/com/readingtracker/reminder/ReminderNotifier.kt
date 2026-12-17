@@ -28,7 +28,7 @@ object ReminderNotifier {
         )
         for (book in books) {
             if (notify(context, book)) {
-                db.bookDao().updateBook(book.copy(lastNotifiedAt = now))
+                db.bookDao().markNotified(book.id, now)
             }
         }
     }

@@ -28,6 +28,7 @@ class OverlayManager(private val context: Context) {
         appName: String,
         rememberedBookId: Long?,
         db: AppDatabase,
+        detected: () -> Pair<String, String>,
         onContinue: (Long) -> Unit,
         onNewBook: (title: String, author: String) -> Unit,
         onDismiss: () -> Unit
@@ -35,7 +36,7 @@ class OverlayManager(private val context: Context) {
         hide()
         val inflater = LayoutInflater.from(themed)
         if (rememberedBookId != null) {
-            showContinueOrNew(inflater, appName, rememberedBookId, db, onContinue, onNewBook, onDismiss)
+            showContinueOrNew(inflater, appName, rememberedBookId, db, onContinue, onNewBook, onDismiss, detected)
         } else {
             showNewBookForm(inflater, appName, onNewBook, onDismiss)
         }
@@ -113,11 +114,14 @@ class OverlayManager(private val context: Context) {
         db: AppDatabase,
         onContinue: (Long) -> Unit,
         onNewBook: (String, String) -> Unit,
-        onDismiss: () -> Unit
+        onDismiss: () -> Unit,
+        detected: () -> Pair<String, String>
     ) {
+        val generation = windowGeneration
         CoroutineScope(Dispatchers.IO).launch {
             val book = db.bookDao().getBookById(bookId)
             withContext(Dispatchers.Main) {
+                if (generation != windowGeneration) return@withContext
                 val view = inflater.inflate(R.layout.overlay_continue, null)
                 view.findViewById<TextView>(R.id.tvAppName).text = appName
                 view.findViewById<TextView>(R.id.tvBookName).text =
@@ -125,7 +129,8 @@ class OverlayManager(private val context: Context) {
                 view.findViewById<Button>(R.id.btnContinue).setOnClickListener { onContinue(bookId) }
                 view.findViewById<Button>(R.id.btnNewBook).setOnClickListener {
                     hide()
-                    showNewBookForm(inflater, appName, onNewBook, onDismiss)
+                    val (title, author) = detected()
+                    showNewBookForm(inflater, appName, onNewBook, onDismiss, title, author)
                 }
                 view.findViewById<ImageButton>(R.id.btnClose).setOnClickListener { onDismiss() }
                 addToWindow(view, focusable = false)
@@ -211,7 +216,10 @@ class OverlayManager(private val context: Context) {
         }
     }
 
+    private var windowGeneration = 0L
+
     fun hide() {
+        windowGeneration++
         currentView?.let {
             try { wm.removeView(it) } catch (_: Exception) {}
             currentView = null

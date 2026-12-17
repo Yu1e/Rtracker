@@ -52,10 +52,13 @@ object QuoteCatcher {
 
     /** Форсированный режим: в этом меню «Копировать» уже нажато — до его закрытия больше не жмём. */
     private var forcedDone = false
+    private var scanPkg: String? = null
+    private var overflowCheck: Runnable? = null
     private var overflowAt = 0L
 
     /** Последний текст, о котором уже спрашивали, — второй раз не спрашиваем. */
     private var lastText: String? = null
+    private var lastTextAt = 0L
     private var probing = false
     private var probeAt = 0L
 
@@ -74,43 +77,46 @@ object QuoteCatcher {
     fun onEvent(service: AccessibilityService, pkg: String, event: AccessibilityEvent) {
         // Цитаты выключены в настройках
         if (!Prefs.quotes(service)) return
+        if (QuoteOverlay.isOpen && !QuoteOverlay.isCollecting) return
+        if (scanPkg != pkg) {
+            scanPkg = pkg
+            menuPkg = null
+            pageParas = emptyList()
+            forcedDone = false
+            overflowAt = 0L
+            scanAt = 0L
+        }
         serviceRef = java.lang.ref.WeakReference(service)
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 val now = System.currentTimeMillis()
                 // Изменения содержимого идут потоком: смотрим не чаще раза в 0,4 с
-                if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && now - scanAt < 400) return
+                if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+                    now - scanAt < 400 && now - overflowAt > 1200) return
                 scanAt = now
                 val menu = scanMenu(service, pkg)
                 val open = menu.copy != null
 
                 // Форсированный режим: меню выделения появилось — «Копировать» жмёт трекер.
                 // Пока открыто окно цитаты (не свёрнутое), не трогаем ничего.
-                val forced = Prefs.forcedQuotes(service) && !(QuoteOverlay.isOpen && !QuoteOverlay.isCollecting)
-                if (forced) {
-                    if (menu.copy == null && menu.overflow == null) forcedDone = false
-                    else if (!forcedDone) {
-                        if (pageParas.isEmpty() || menuPkg != pkg) pageParas = try { visibleText(service, pkg) } catch (_: Exception) { emptyList() }
-                        if (menu.copy != null) {
-                            forcedDone = true
-                            menuPkg = null
-                            log(service, pkg, "форсированно: нажимаю «Копировать»")
-                            if (click(menu.copy)) {
-                                probeAt = System.currentTimeMillis()
-                                handler.postDelayed({ probe(service.applicationContext, pkg) }, 450)
-                            } else log(service, pkg, "«Копировать» не нажимается")
-                            return
-                        }
+                if (Prefs.forcedQuotes(service)) {
+                    if (menu.copy == null && menu.overflow == null) {
+                        forcedDone = false
+                    } else if (!forcedDone) {
+                        if (menu.copy != null && forceCopy(service, pkg, menu.copy)) return
                         val ov = menu.overflow
                         if (ov != null && now - overflowAt > 1500) {
                             overflowAt = now
+                            pageParas = pageParagraphs(pkg)
                             log(service, pkg, "форсированно: открываю «Ещё»")
-                            click(ov)
+                            if (click(ov)) checkOverflow(service, pkg)
                             return
                         }
-                    }
+                    } else return
                 }
 
                 if (open) {
@@ -127,7 +133,7 @@ object QuoteCatcher {
                     if (now - probeAt > 3000 && now - menuOpenedAt < 120_000) {
                         val closedAt = now
                         handler.postDelayed({
-                            if (menuPkg == pkg) return@postDelayed            // меню вернулось — двигали выделение
+                            if (scanPkg != pkg || menuPkg == pkg) return@postDelayed            // меню вернулось — двигали выделение
                             if (probeAt > closedAt) return@postDelayed       // за это время уже прочитали
                             log(service, pkg, "меню закрылось без нажатия, читаю буфер")
                             probeAt = System.currentTimeMillis()
@@ -152,6 +158,53 @@ object QuoteCatcher {
                 handler.postDelayed({ probe(service.applicationContext, pkg) }, 350)
             }
         }
+    }
+
+    // После «Ещё» Android иногда не присылает ещё одного события окна.
+    private fun checkOverflow(service: AccessibilityService, pkg: String) {
+        overflowCheck?.let { handler.removeCallbacks(it) }
+        val opened = overflowAt
+        val check = object : Runnable {
+            var attempts = 0
+            override fun run() {
+                if (scanPkg != pkg || opened != overflowAt || forcedDone || probeAt >= opened ||
+                    !Prefs.quotes(service) || !Prefs.forcedQuotes(service) ||
+                    (QuoteOverlay.isOpen && !QuoteOverlay.isCollecting)) return
+                val copy = runCatching { scanMenu(service, pkg).copy }.getOrNull()
+                if (copy != null) forceCopy(service, pkg, copy)
+                else if (++attempts < 3) handler.postDelayed(this, 250)
+            }
+        }
+        overflowCheck = check
+        handler.postDelayed(check, 220)
+    }
+
+    private fun forceCopy(service: AccessibilityService, pkg: String, copy: AccessibilityNodeInfo): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - probeAt < 1200) return true
+        if (now - overflowAt > 1500 || pageParas.isEmpty()) pageParas = pageParagraphs(pkg)
+        if (!runCatching { click(copy) }.getOrDefault(false)) return false
+        forcedDone = true
+        menuPkg = null
+        probeAt = now
+        log(service, pkg, "форсированно: нажимаю «Копировать»")
+        handler.postDelayed({
+            if (scanPkg != pkg || probeAt != now || !Prefs.quotes(service) ||
+                (QuoteOverlay.isOpen && !QuoteOverlay.isCollecting)) return@postDelayed
+            val page = pageParas
+            if (names[pkg] == "Свет" && QuoteText.usablePage(page)) {
+                val text = QuoteText.cleanPage(page, false)
+                pageParas = emptyList()
+                log(service, pkg, "открываю страницу, ${text.length} знаков")
+                if (QuoteOverlay.isCollecting) QuoteOverlay.appendVisiblePage(page)
+                else QuoteOverlay.show(service.applicationContext, pkg, text, page)
+            } else probe(service.applicationContext, pkg)
+        }, 450)
+        // Открытое окно цитаты может скрыть событие закрытия меню.
+        handler.postDelayed({
+            if (scanPkg == pkg && probeAt == now) forcedDone = false
+        }, 1500)
+        return true
     }
 
     private fun clickText(event: AccessibilityEvent): String {
@@ -199,8 +252,8 @@ object QuoteCatcher {
         for (r in roots(service, pkg)) {
             val found = try { r.findAccessibilityNodeInfosByText("Копировать") } catch (_: Exception) { null }
             found?.firstOrNull { n ->
-                n.text?.toString()?.trim().equals("Копировать", true) ||
-                    n.contentDescription?.toString()?.trim().equals("Копировать", true)
+                n.isVisibleToUser && (n.text?.toString()?.trim().equals("Копировать", true) ||
+                    n.contentDescription?.toString()?.trim().equals("Копировать", true))
             }?.let { return Menu(it, null) }
             if (overflow == null) {
                 val ov = try { r.findAccessibilityNodeInfosByViewId("android:id/overflow") } catch (_: Exception) { null }
@@ -236,6 +289,8 @@ object QuoteCatcher {
         val dm = service.resources.displayMetrics
         val screen = android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels)
         val frags = mutableListOf<String>()
+        val svet = names[pkg] == "Свет"
+        val headers = mutableSetOf<String>()
         val box = android.graphics.Rect()
         fun walk(n: AccessibilityNodeInfo, depth: Int) {
             if (frags.size >= 500 || depth > 40) return
@@ -245,9 +300,15 @@ object QuoteCatcher {
                     val native = n.viewIdResourceName?.contains(":id/") == true
                     val t = n.text?.toString()
                     val d = n.contentDescription?.toString()
+                    if (svet && n.className?.toString() == "android.webkit.WebView") {
+                        t?.trim()?.let { headers += it }
+                    }
                     when {
+                        // В «Свете» сам WebView содержит название книги, текст лежит в дочерних узлах.
+                        svet && (native || n.className?.toString() == "android.webkit.WebView" ||
+                            n.isClickable && t?.trim() in setOf("Выделить", "Копировать", "Заметка", "Ещё")) -> Unit
                         t != null && t.isNotBlank() && (!native || t.length >= 40) -> frags += t
-                        t.isNullOrBlank() && d != null && d.length >= 40 -> frags += d
+                        !svet && t.isNullOrBlank() && d != null && d.length >= 40 -> frags += d
                     }
                 }
             }
@@ -258,7 +319,7 @@ object QuoteCatcher {
         val paras = mutableListOf<StringBuilder>()
         for (raw in frags) {
             val f = raw.replace('\n', ' ').trim()
-            if (f.isEmpty() || FOOTNOTE.matches(f)) continue
+            if (f.isEmpty() || FOOTNOTE.matches(f) || (svet && (f == "/" || f in headers))) continue
             val prev = paras.lastOrNull()
             val joinTight = f.first() in ".,;:!?)»…"
             val joinSpace = f.first().isLowerCase() || f.first() == '—' || f.first() == '–' ||
@@ -275,7 +336,9 @@ object QuoteCatcher {
 
     /** Невидимое окошко на миг забирает фокус: только так можно прочитать буфер обмена. */
     private fun probe(ctx: Context, pkg: String) {
-        if (probing) return
+        if (probing || scanPkg != pkg || !Prefs.quotes(ctx) ||
+            (QuoteOverlay.isOpen && !QuoteOverlay.isCollecting)) return
+        val requestedAt = probeAt
         if (!Settings.canDrawOverlays(ctx)) {
             Diag.set(ctx, Diag.ERROR, "${Diag.time()} цитата: нет разрешения на окна поверх")
             log(ctx, pkg, "нет разрешения на окна поверх других приложений")
@@ -296,18 +359,22 @@ object QuoteCatcher {
             val (text, why) = if (canRead) readClip(ctx) else null to "фокус не пришёл, буфер не прочитан"
             try { wm.removeView(view) } catch (_: Exception) {}
             probing = false
+            if (scanPkg != pkg || requestedAt != probeAt || !Prefs.quotes(ctx) ||
+                (QuoteOverlay.isOpen && !QuoteOverlay.isCollecting)) return
             val t = text?.trim()
             when {
                 t == null -> log(ctx, pkg, why)
                 t.length < 2 -> log(ctx, pkg, "в буфере меньше двух знаков")
-                text == lastText -> log(ctx, pkg, "тот же текст, что в прошлый раз, — пузырька нет")
+                text == lastText && System.currentTimeMillis() - lastTextAt < 5000 -> log(ctx, pkg, "тот же текст, что в прошлый раз, — пузырька нет")
                 QuoteOverlay.isCollecting -> {
                     lastText = text
+                    lastTextAt = System.currentTimeMillis()
                     log(ctx, pkg, "длинная цитата: дописываю ${t.length} знаков")
                     QuoteOverlay.onCopied(t)
                 }
                 else -> {
                     lastText = text
+                    lastTextAt = System.currentTimeMillis()
                     log(ctx, pkg, "пузырёк, ${t.length} знаков, страница ${pageParas.sumOf { it.length }} знаков")
                     QuoteOverlay.show(ctx, pkg, t, pageParas)
                 }

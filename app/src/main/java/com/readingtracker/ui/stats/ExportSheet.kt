@@ -102,8 +102,8 @@ class ExportSheet(
             label("период")
             choice(listOf(
                 "this_month" to "этот месяц",
-                "month" to (if (periodKey == "month") periodTitle else "месяц…"),
-                "year" to (if (periodKey == "year") periodTitle else "год…"),
+                "month" to (if (periodKey == "month") periodTitle else "месяц"),
+                "year" to (if (periodKey == "year") periodTitle else "год"),
                 "all" to "всё время",
                 "range" to (if (periodKey == "range") periodTitle else "с … по …")
             ), periodKey) { pickPeriod(it) }

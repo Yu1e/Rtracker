@@ -535,7 +535,7 @@ class ReadingTrackerService : Service() {
             val bookId = BookActions.addNewBook(this@ReadingTrackerService, title, author, pkg, appName)
             // Жанры из читалки (AlReader), если трекер видел книгу в библиотеке
             ReaderScreen.genresFor(this@ReadingTrackerService, title)?.let { g ->
-                db.bookDao().getBookById(bookId)?.takeIf { it.genres.isBlank() }?.let { db.bookDao().updateBook(it.copy(genres = g)) }
+                db.bookDao().fillGenres(bookId, g)
             }
             // Книга уже есть и дочитана или брошена — это перечитывание: сначала спросить
             val bk = db.bookDao().getBookById(bookId)
@@ -598,6 +598,11 @@ class ReadingTrackerService : Service() {
             appName = appName,
             rememberedBookId = bookId,
             db = db,
+            detected = {
+                formOpen = true
+                val seen = ReaderScreen.title?.takeIf { ReaderScreen.titlePkg == pkg && ReaderScreen.titleAt >= enteredAt }
+                seen.orEmpty() to seen?.let { ReaderScreen.authorFor(this, it) }.orEmpty()
+            },
             onContinue = { id -> continueBook(id, pkg) },
             onNewBook = { title, author -> assignNewBook(title, author, pkg, appName) },
             onDismiss = { dismissOffer(pkg) }
@@ -679,11 +684,16 @@ class ReadingTrackerService : Service() {
                 if (active.author.isBlank() && author != null) db.bookDao().fillAuthor(active.id, author)
                 return@launch
             }
-            val open = books.filter {
-                ReaderScreen.sameTitle(it.title, title) &&
-                    Book.isOpen(it.status)
-            }
-            val known = open.firstOrNull { it.appPackage == pkg } ?: open.firstOrNull()
+            val candidates = books.filter { Book.isOpen(it.status) }
+            val open = candidates.filter { ReaderScreen.sameTitle(it.title, title) }
+            val known = open.firstOrNull { !author.isNullOrBlank() &&
+                ReaderScreen.normalize(it.author) == ReaderScreen.normalize(author) }
+                ?: open.firstOrNull { it.appPackage == pkg } ?: open.firstOrNull()
+                ?: candidates.singleOrNull { candidate ->
+                    candidate.appPackage == pkg && ReaderScreen.possibleTypo(candidate.title, title) &&
+                        (author.isNullOrBlank() || candidate.author.isBlank() ||
+                            ReaderScreen.normalize(candidate.author) == ReaderScreen.normalize(author))
+                }
             withContext(Dispatchers.Main) {
                 if (foregroundReadingApp != pkg) return@withContext
                 val appName = trackedApps[pkg] ?: pkg
@@ -1013,8 +1023,7 @@ class ReadingTrackerService : Service() {
     private suspend fun accumulateTime(bookId: Long, startTime: Long, endTime: Long) {
         val minutes = (endTime - startTime) / 60_000
         if (minutes <= 0) return
-        val book = db.bookDao().getBookById(bookId) ?: return
-        db.bookDao().updateBook(book.copy(totalMinutes = book.totalMinutes + minutes))
+        db.bookDao().addMinutes(bookId, minutes)
     }
 
     // ── Уведомление ───────────────────────────────────────────────────────────

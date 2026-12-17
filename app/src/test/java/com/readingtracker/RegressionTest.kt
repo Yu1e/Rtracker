@@ -1,0 +1,126 @@
+package com.readingtracker
+
+import com.readingtracker.data.*
+import com.readingtracker.export.*
+import com.readingtracker.service.QuoteText
+import com.readingtracker.service.ReaderScreen
+import com.readingtracker.stats.StatsCalc
+import com.readingtracker.ui.home.HomeData
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+
+class RegressionTest {
+    private val date = LocalDate.of(2026, 12, 1)
+    private fun at(day: LocalDate = date) = day.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    private val now = at() + 12 * 3600000L
+    private val book = Book(1, "Тест", "Автор", Book.PKG_PAPER, "Бумажная книга", startDate = at())
+    private fun manual(minutes: Long) = book.copy(manualMinutes = minutes, totalMinutes = minutes)
+
+    @Test fun manualAndTimedMinutesAreCountedOnce() {
+        val session = ReadingSession(bookId = 1, startTime = at(), endTime = at() + 900000, appPackage = "paper")
+        val b = manual(120).copy(totalMinutes = 135)
+        val s = StatsCalc.compute(listOf(b), listOf(session), now)
+        assertEquals(135L, s.todayMinutes)
+        assertEquals(135L, s.weekMinutes)
+        assertEquals(135L, s.monthMinutes)
+        assertEquals(135L, s.totalMinutes)
+        assertEquals(135L, s.weekdayMinutes.sum())
+        assertEquals(15L, s.hourMinutes.sum())
+        assertEquals(1, s.currentStreak)
+    }
+
+    @Test fun twoManualEntriesReachHomeAndCalendar() {
+        val done = manual(15).copy(id = 2, status = Book.STATUS_FINISHED, endDate = at())
+        val home = HomeData.compute(listOf(manual(120), done), emptyList(), now = now)
+        assertEquals(135, home.week.last())
+        assertEquals(135L, home.todayMinutes)
+        assertEquals(1, home.streak)
+        assertEquals(1, home.finishedThisMonth.size)
+    }
+
+    @Test fun manualMinutesPreserveTotalOverMonthBoundary() {
+        val b = manual(10).copy(startDate = at(date.minusDays(2)), endDate = at(), status = Book.STATUS_FINISHED)
+        val s = StatsCalc.compute(listOf(b), emptyList(), now)
+        assertEquals(10L, s.dayMinutes.values.sum())
+        assertEquals(7L, s.prevMonthMinutes)
+        assertEquals(3L, s.monthMinutes)
+        assertEquals(3, s.currentStreak)
+    }
+
+    @Test fun exportDaysIncludeManualTime() {
+        val job = ExportJob(false, setOf(Book.STATUS_READING), emptyList(), TagPlace.LAST,
+            from = date, to = date, parts = setOf(StatsPart.DAYS, StatsPart.SUMMARY), csv = true)
+        val output = Exporter.build(job, listOf(manual(120)), emptyList())
+        assertTrue(output.any { it.text.contains("2026-12-01;вт;120") })
+    }
+
+    @Test fun currentCardWinsOverStaleLastStatusWithoutErasingHistory() {
+        val b = manual(15).copy(status = Book.STATUS_FINISHED, endDate = at())
+        val old = Reading(bookId = 1, number = 1, startDate = at(date.minusDays(5)),
+            endDate = at(date.minusDays(2)), status = Book.STATUS_ABANDONED, reread = false)
+        val latest = old.copy(number = 2, startDate = at(), endDate = null, reread = true)
+        val sessions = listOf(ReadingSession(bookId = 1, startTime = at(), endTime = at() + 60000, appPackage = "paper"))
+        val reads = listOf(old, latest)
+        val expanded = Readings.expand(listOf(b), sessions, reads, now)
+        assertEquals(listOf(Book.STATUS_ABANDONED, Book.STATUS_FINISHED), expanded.map { it.status })
+        assertEquals(16L, expanded.sumOf { it.totalMinutes })
+        assertEquals(sessions, Readings.sessionsWithStatus(listOf(b), sessions, reads, setOf(Book.STATUS_FINISHED)))
+        assertTrue(Readings.sessionsWithStatus(listOf(b), sessions, reads, setOf(Book.STATUS_ABANDONED)).isEmpty())
+    }
+
+    @Test fun shelfAndStackUseDifferentLimits() {
+        val books = (1L..3L).map { book.copy(id = it) } + book.copy(id = 4, status = Book.STATUS_PAUSED)
+        val home = HomeData.compute(books, emptyList(), now = now)
+        assertEquals(0, home.finishedThisMonth.size)
+        assertEquals(4, home.pending)
+        assertEquals(4, home.ghosts)
+        assertEquals(3, home.reading.size)
+        assertTrue(home.reading.none { it.id == 4L })
+    }
+
+    @Test fun glassOnlyChangesAtCycleBoundaryOrReset() {
+        fun home(n: Int, after: Int = 0): HomeData {
+            val b = manual(n.toLong()).copy(status = Book.STATUS_FINISHED, endDate = at(date.plusDays(n - 1L)))
+            return HomeData.compute(listOf(b), emptyList(), now = at(date.plusDays(n - 1L + after)))
+        }
+        assertEquals(home(1).glassSeed, home(30).glassSeed)
+        assertEquals(home(30).glassSeed, home(30, 1).glassSeed)
+        assertNotEquals(home(30).glassSeed, home(31).glassSeed)
+        assertNotEquals(home(30).glassSeed, home(30, 2).glassSeed)
+        assertEquals(home(30, 2).glassSeed, home(30, 4).glassSeed)
+    }
+
+    @Test fun datesInOneMonthAndAcrossMonths() {
+        val b = book.copy(status = Book.STATUS_FINISHED, endDate = at(date.plusDays(6)))
+        assertEquals("1–7 декабря 2026", Exporter.whenText(b))
+        assertEquals("30 ноября — 7 декабря 2026", Exporter.whenText(b.copy(startDate = at(date.minusDays(1)))))
+        assertEquals("1 декабря 2026", Exporter.whenText(b.copy(endDate = at())))
+        assertEquals(2, BookActions.daysOnBook(b.copy(startDate = at() - 1, endDate = at())))
+    }
+
+    @Test fun titleMatchingIgnoresCaseQuotesAndSpaces() {
+        assertTrue(ReaderScreen.sameTitle("«Ёж   и  лес»", "еж и ЛЕС"))
+        assertFalse(ReaderScreen.sameTitle("Том один", "Том два"))
+    }
+
+    @Test fun oneTypoOnlySuggestsACandidate() {
+        assertTrue(ReaderScreen.possibleTypo("Зелёный лес", "Зелёный лсе"))
+        assertTrue(ReaderScreen.possibleTypo("Короткая сказка", "Корткая сказка"))
+        assertFalse(ReaderScreen.possibleTypo("Том номер 1", "Том номер 2"))
+        assertFalse(ReaderScreen.possibleTypo("Лес", "Лис"))
+        assertFalse(ReaderScreen.possibleTypo("Зелёный лес", "Красный лес"))
+    }
+
+    @Test fun quoteHeaderRemovedOnlyAtStart() {
+        val body = "Длинный абзац с текстом страницы, который нужно оставить."
+        val parts = QuoteText.withoutHeader(listOf("/ Тест /", body, "Тест"), "Тест")
+        assertEquals(listOf(body, "Тест"), parts)
+        assertEquals(listOf(body), QuoteText.withoutHeader(listOf("/ Тест / $body"), "Тест"))
+        assertEquals(listOf("Тест продолжается"), QuoteText.withoutHeader(listOf("Тест продолжается"), "Тест"))
+        assertTrue(QuoteText.usablePage(parts))
+        assertFalse(QuoteText.usablePage(emptyList()))
+        assertFalse(QuoteText.usablePage(listOf("Копировать")))
+    }
+}

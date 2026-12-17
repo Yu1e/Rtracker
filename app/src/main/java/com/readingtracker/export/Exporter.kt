@@ -152,9 +152,9 @@ object Exporter {
         return when {
             end == null || end.isBefore(a) -> "с ${full(a)}"
             end == a -> full(a)
-            a.year != end.year -> "с ${full(a)} по ${full(end)}"
-            a.monthValue != end.monthValue -> "с ${a.dayOfMonth} ${MONTHS_GEN[a.monthValue - 1]} по ${full(end)}"
-            else -> "с ${a.dayOfMonth} по ${full(end)}"
+            a.year != end.year -> "${full(a)} — ${full(end)}"
+            a.monthValue != end.monthValue -> "${a.dayOfMonth} ${MONTHS_GEN[a.monthValue - 1]} — ${full(end)}"
+            else -> "${a.dayOfMonth}–${full(end)}"
         }
     }
 
@@ -264,18 +264,6 @@ object Exporter {
         return acc
     }
 
-    /** Время, внесённое вручную, — поровну на дни книги; часть, попавшая в период. */
-    private fun manualIn(b: Book, from: LocalDate, to: LocalDate): Double {
-        if (b.manualMinutes <= 0) return 0.0
-        val a = b.startDate.date()
-        var z = (b.endDate ?: b.startDate).date()
-        if (z.isBefore(a)) z = a
-        val days = ChronoUnit.DAYS.between(a, z) + 1
-        val lo = maxOf(a, from); val hi = minOf(z, to)
-        if (hi.isBefore(lo)) return 0.0
-        return b.manualMinutes.toDouble() * (ChronoUnit.DAYS.between(lo, hi) + 1) / days
-    }
-
     private fun inPeriod(ms: Long?, from: LocalDate, to: LocalDate) =
         ms != null && !ms.date().isBefore(from) && !ms.date().isAfter(to)
 
@@ -301,7 +289,7 @@ object Exporter {
         val first = (sessions.map { it.startTime } + books.map { it.startDate }).minOrNull()?.date() ?: today
         val from = job.from ?: first
         val to = job.to ?: today
-        val days = dayMinutes(sessions, from, to, now)
+        val days = dayMinutes(sessions, from, to, now).toMutableMap()
         val booksById = books.associateBy { it.id }
 
         // Время книги за период: сессии внутри периода и доля внесённого вручную
@@ -311,9 +299,12 @@ object Exporter {
             if (m > 0) perBook[s.bookId] = (perBook[s.bookId] ?: 0.0) + m
         }
         var manualTotal = 0.0
-        for (b in books) {
-            val m = manualIn(b, from, to)
-            if (m > 0) { perBook[b.id] = (perBook[b.id] ?: 0.0) + m; manualTotal += m }
+        for (b in byReading) com.readingtracker.stats.StatsCalc.manualDays(b) { day, minutes ->
+            if (day in from..to) {
+                days[day] = (days[day] ?: 0.0) + minutes
+                perBook[b.id] = (perBook[b.id] ?: 0.0) + minutes
+                manualTotal += minutes
+            }
         }
         val total = perBook.values.sum()
         val listed = books.filter {
@@ -377,11 +368,11 @@ object Exporter {
                     val d = zt.toLocalDate()
                     if (!d.isBefore(from) && !d.isAfter(to)) {
                         hours[zt.hour] += (segEnd - t) / 60_000.0
-                        wd[zt.dayOfWeek.value - 1] += (segEnd - t) / 60_000.0
                     }
                     t = segEnd
                 }
             }
+            for ((day, minutes) in days) wd[day.dayOfWeek.value - 1] += minutes
             tables += Table("часы суток", listOf("час", "минут"),
                 (0..23).filter { hours[it] >= 0.5 }.map { listOf(String.format(ru, "%02d:00", it), "${Math.round(hours[it])}") })
             tables += Table("дни недели", listOf("день", "минут"), (0..6).map { listOf(WEEKDAYS[it], "${Math.round(wd[it])}") })

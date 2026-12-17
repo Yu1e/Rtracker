@@ -12,6 +12,24 @@ object QuoteText {
     // ── Подготовка страницы ──────────────────────────────────────────────────
 
     /** Части слова через дефис, которые остаются с дефисом (кое-что, из-за, что-то, по-моему). */
+    /** Не заменяем выделение пустой страницей или одной служебной подписью. */
+    fun usablePage(paragraphs: List<String>): Boolean =
+        paragraphs.sumOf { it.length } >= 40 && paragraphs.any { it.any(Char::isLetter) }
+
+    fun withoutHeader(paragraphs: List<String>, title: String?): List<String> {
+        if (title.isNullOrBlank()) return paragraphs
+        fun key(s: String) = s.trim().trim('/', '\\', ' ').trim().lowercase()
+        val rest = paragraphs.dropWhile { key(it) == key(title) || it.trim() == "/" }
+        val first = rest.firstOrNull() ?: return emptyList()
+        // В некоторых версиях заголовок и начало абзаца попадают в одну строку.
+        val line = first.trimStart('/', ' ')
+        if (!line.startsWith(title, ignoreCase = true)) return rest
+        val after = line.drop(title.length).trimStart()
+        if (!after.startsWith('/')) return rest
+        val body = after.trimStart('/', ' ')
+        return listOf(body).filter { it.isNotBlank() } + rest.drop(1)
+    }
+
     private val KEEP_LEFT = setOf("кое", "кой", "из", "по", "во", "в", "на", "полу", "пол", "вице", "экс", "северо", "юго", "обер", "унтер", "лейб", "штаб", "контр")
     private val KEEP_RIGHT = setOf("то", "либо", "нибудь", "ка", "таки", "де", "с", "тка")
 

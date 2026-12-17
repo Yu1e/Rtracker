@@ -25,12 +25,13 @@ data class HomeData(
     val bookMinutes: Long,
     val bricks: List<BookCoverView.Brick>,
     val finishedThisMonth: List<Book>,
-    /** Призраков на полке: сколько книг читается (не больше четырёх). */
+    /** Призраков на полке: сколько книг во временных статусах (не больше четырёх). */
     val ghosts: Int,
     /** Книги во временном статусе — читаются или отложены: число после плюса над полкой. */
     val pending: Int,
     val todayMinutes: Long,
     val streak: Int,
+    val glassSeed: Long,
     val record: Int
 ) {
     companion object {
@@ -74,7 +75,8 @@ data class HomeData(
                 val own = sessions.filter { it.bookId == book.id && it.startTime >= from }
                 val fromSessions = own.sumOf { s -> ((s.endTime ?: now) - s.startTime).coerceAtLeast(0) / 60_000 }
                 bookMinutes = current?.minutes ?: if (book.totalMinutes > 0) book.totalMinutes else fromSessions
-                val readDays = own.map { it.startTime.toDate() }.toSet()
+                val readDays = own.map { it.startTime.toDate() }.toMutableSet()
+                if (current == null || current.reading.number == 1) StatsCalc.manualDays(book) { day, _ -> readDays += day }
                 val start = (listOf((current?.reading?.startDate ?: book.startDate).toDate()) + readDays).minOrNull() ?: today
                 bricks = buildBricks(start, today, readDays)
             }
@@ -96,10 +98,16 @@ data class HomeData(
                 bookMinutes = bookMinutes,
                 bricks = bricks,
                 finishedThisMonth = finished,
-                ghosts = readingAll.size.coerceAtMost(4),
+                ghosts = books.count { Book.isOpen(it.status) }.coerceAtMost(4),
                 pending = books.count { Book.isOpen(it.status) },
                 todayMinutes = st.todayMinutes,
                 streak = st.currentStreak,
+                glassSeed = if (st.currentStreak == 0) {
+                    -(st.dayMinutes.filterValues { it > 0 }.keys.maxOrNull()?.toEpochDay() ?: 0L)
+                } else {
+                    val lastDay = if (st.readToday) today else today.minusDays(1)
+                    lastDay.toEpochDay() - (st.currentStreak - 1) % StainedGlassView.CELLS
+                },
                 record = maxOf(st.bestStreak, st.currentStreak)
             )
         }

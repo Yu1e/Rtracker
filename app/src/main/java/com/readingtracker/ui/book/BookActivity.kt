@@ -1,6 +1,8 @@
 package com.readingtracker.ui.book
 
 import android.app.DatePickerDialog
+import androidx.room.withTransaction
+import com.readingtracker.service.ManualTimer
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -74,6 +76,13 @@ class BookActivity : AppCompatActivity() {
         b.btnStartDate.setOnClickListener { pickDate(startDate) { startDate = it; updateDates() } }
         b.btnEndDate.setOnClickListener { pickEndDate() }
         b.btnSave.setOnClickListener { save() }
+        b.btnOpenReader.setOnClickListener {
+            if (status == Book.STATUS_FINISHED || status == Book.STATUS_ABANDONED) {
+                AlertDialog.Builder(this).setMessage("Начать перечитывание?")
+                    .setPositiveButton("Да") { _, _ -> save(read = true) }
+                    .setNegativeButton("Отмена", null).show()
+            } else save(read = true)
+        }
         b.tvGenres.setOnClickListener { pickGenres() }
         updateGenres()
         for ((tile, st) in tiles) {
@@ -88,7 +97,10 @@ class BookActivity : AppCompatActivity() {
         }
 
         val id = intent.getLongExtra(EXTRA_BOOK_ID, -1)
-        if (id > 0) loadBook(id) else setupNew()
+        if (id > 0) {
+            actionsEnabled(false)
+            loadBook(id)
+        } else setupNew()
     }
 
     private fun setupNew() {
@@ -120,7 +132,7 @@ class BookActivity : AppCompatActivity() {
             val bk = db.bookDao().getBookById(id)
             if (bk == null) { finish(); return@launch }
             book = bk
-            b.tvHeader.text = "Книга"
+            b.tvHeader.visibility = View.GONE
             b.etTitle.setText(bk.title)
             b.etAuthor.setText(bk.author, false)
             val idx = sources.indexOfFirst { it.second == bk.appPackage }
@@ -156,21 +168,7 @@ class BookActivity : AppCompatActivity() {
                 }
             }
 
-            val launch = packageManager.getLaunchIntentForPackage(bk.appPackage)
-            if (bk.appPackage == Book.PKG_ONLINE && bk.url.isNotBlank()) {
-                // Книга в интернете: открывается в браузере, трекер следит за адресом
-                b.btnOpenReader.visibility = View.VISIBLE
-                b.btnOpenReader.text = "Открыть в браузере"
-                b.btnOpenReader.setOnClickListener {
-                    com.readingtracker.service.WebReading.open(this@BookActivity, bk.id, bk.url)
-                }
-            } else if (launch != null) {
-                b.btnOpenReader.visibility = View.VISIBLE
-                b.btnOpenReader.text = "Открыть в ${bk.appName}"
-                b.btnOpenReader.setOnClickListener {
-                    com.readingtracker.launcher.ReaderLauncher.open(this@BookActivity, bk.appPackage)
-                }
-            }
+            actionsEnabled(true)
             b.btnDelete.visibility = View.VISIBLE
             b.btnDelete.setOnClickListener { confirmDelete(bk) }
         }
@@ -183,18 +181,18 @@ class BookActivity : AppCompatActivity() {
     }
 
     /** Нажатие на плитку: рамка переходит, у сохранённой книги статус меняется сразу. */
+    private fun actionsEnabled(enabled: Boolean) {
+        b.btnSave.isEnabled = enabled
+        b.btnOpenReader.isEnabled = enabled
+        b.btnStartDate.isEnabled = enabled
+        b.btnEndDate.isEnabled = enabled
+        tiles.forEach { it.first.isEnabled = enabled }
+    }
+
     private fun pickStatus(st: String) {
         if (st == status) return
-        showStatus(st)
-        val id = book?.id ?: return
-        lifecycleScope.launch {
-            BookActions.setStatus(this@BookActivity, id, st)
-            val fresh = db.bookDao().getBookById(id) ?: return@launch
-            book = fresh
-            endDate = fresh.endDate
-            updateDates()
-            showReadings(fresh)
-        }
+        val end = if (Book.isOpen(st)) null else endDate ?: System.currentTimeMillis()
+        setStatusKeepingEnd(st, end)
     }
 
     /**
@@ -228,8 +226,8 @@ class BookActivity : AppCompatActivity() {
         val sessions = db.sessionDao().getSessionsForBook(bk.id)
         // Книга внесена руками (нет записанных подходов) или время уже добавлялось вручную
         if (sessions.isEmpty() || bk.manualMinutes > 0) showManual(bk.manualMinutes)
-        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val readingDays = sessions.map { dayFmt.format(Date(it.startTime)) }.toSet().size
+        val parts = com.readingtracker.data.Readings.expand(listOf(bk), sessions, db.readingDao().forBook(bk.id))
+        val readingDays = com.readingtracker.stats.StatsCalc.compute(parts, sessions).dayMinutes.count { it.value > 0 }
         val text = buildString {
             appendLine("Время за чтением: ${formatMinutes(bk.totalMinutes)}" +
                 if (bk.manualMinutes > 0 && sessions.isNotEmpty()) " (из них вручную ${formatMinutes(bk.manualMinutes)})" else "")
@@ -238,7 +236,7 @@ class BookActivity : AppCompatActivity() {
             appendLine("Дней с чтением: $readingDays")
             if (readingDays > 0) appendLine("В среднем за день чтения: ${formatMinutes(bk.totalMinutes / readingDays)}")
             if (bk.pagesTotal > 0) appendLine("Страницы: ${bk.pagesRead} из ${bk.pagesTotal}")
-            appendLine("Подходов к книге: ${sessions.size}")
+            appendLine("Сеансов чтения: ${sessions.size}")
             sessions.lastOrNull()?.let {
                 appendLine("Последний раз: ${SimpleDateFormat("d MMMM, HH:mm", Locale("ru")).format(Date(it.startTime))}")
             }
@@ -273,10 +271,20 @@ class BookActivity : AppCompatActivity() {
     }
 
     private fun updateDates() {
-        b.btnStartDate.text = "Начата\n${fmt.format(Date(startDate))}"
-        // Дата окончания — это дата, когда книга дочитана (у брошенной — когда брошена)
+        val end = endDate
         val word = if (status == Book.STATUS_ABANDONED) "Брошена" else "Дочитана"
-        b.btnEndDate.text = endDate?.let { "$word\n${fmt.format(Date(it))}" } ?: "$word\n—"
+        val first = fmt.format(Date(startDate))
+        val last = end?.let { fmt.format(Date(it)) }
+        val left = when {
+            last == null -> first
+            last == first -> ""
+            first.substringAfter(' ') == last.substringAfter(' ') -> first.substringBefore(' ')
+            first.substringAfterLast(' ') == last.substringAfterLast(' ') -> first.substringBeforeLast(' ')
+            else -> first
+        }
+        b.btnStartDate.text = if (left.isEmpty()) "Начата в тот же день" else "Начата\n$left"
+        b.btnEndDate.text = "$word\n${last ?: "—"}"
+        b.btnStartDate.contentDescription = "Начата $first"
     }
 
     private fun pickDate(initial: Long, onPicked: (Long) -> Unit) {
@@ -316,20 +324,26 @@ class BookActivity : AppCompatActivity() {
 
     /** Статус меняется сразу (как плиткой), выбранная дата окончания сохраняется. */
     private fun setStatusKeepingEnd(st: String, end: Long?) {
+        endDate = end
         showStatus(st)
         val id = book?.id ?: return
+        actionsEnabled(false)
         lifecycleScope.launch {
-            BookActions.setStatus(this@BookActivity, id, st)
-            val fresh = db.bookDao().getBookById(id) ?: return@launch
-            val fixed = fresh.copy(endDate = end)
-            db.bookDao().updateBook(fixed)
-            BookActions.syncLastReading(this@BookActivity, fixed)
+            val fixed = db.withTransaction {
+                BookActions.setStatus(this@BookActivity, id, st)
+                val fresh = db.bookDao().getBookById(id) ?: return@withTransaction null
+                val result = fresh.copy(endDate = end)
+                db.bookDao().updateBook(result)
+                BookActions.syncLastReading(this@BookActivity, result)
+                result
+            } ?: return@launch finish()
             book = fixed
             showReadings(fixed)
+            actionsEnabled(true)
         }
     }
 
-    private fun save() {
+    private fun save(read: Boolean = false) {
         val title = b.etTitle.text.toString().trim()
         val author = b.etAuthor.text.toString().trim()
         if (title.isEmpty() && author.isEmpty()) {
@@ -337,6 +351,7 @@ class BookActivity : AppCompatActivity() {
             return
         }
         val source = sources[b.spSource.selectedItemPosition.coerceAtLeast(0)]
+        val manualInput = if (b.manualTimeBlock.visibility == View.VISIBLE) manualFromFields() else null
         val rating = b.rating.value.takeIf { it > 0 }
         val notes = b.etNotes.text.toString()
 
@@ -355,7 +370,7 @@ class BookActivity : AppCompatActivity() {
         ).let { bk ->
             if (b.manualTimeBlock.visibility != View.VISIBLE) bk
             else {
-                val manual = manualFromFields()
+                val manual = manualInput ?: bk.manualMinutes
                 bk.copy(
                     manualMinutes = manual,
                     totalMinutes = (bk.totalMinutes - bk.manualMinutes + manual).coerceAtLeast(0)
@@ -366,18 +381,66 @@ class BookActivity : AppCompatActivity() {
         // Явно выбранная дата окончания сохраняется
         if (endDate != null && !Book.isReading(status)) updated = updated.copy(endDate = endDate)
 
+        actionsEnabled(false)
         lifecycleScope.launch {
-            if (book == null) {
-                val id = db.bookDao().insertBook(updated)
-                // Новая карточка сразу с «Перечитываю» — в статистику перечитываний
-                if (status == Book.STATUS_REREADING) BookActions.markNewAsReread(this@BookActivity, id)
-            } else {
-                db.bookDao().updateBook(updated)
-                BookActions.syncLastReading(this@BookActivity, updated)
+            var duplicate: Book? = null
+            val saved = db.withTransaction {
+                val current = book
+                if (current == null) {
+                    if (title.isNotBlank()) duplicate = BookActions.existing(db, title, author)
+                    if (duplicate != null) return@withTransaction null
+                    val id = db.bookDao().insertBook(updated)
+                    if (status == Book.STATUS_REREADING) BookActions.markNewAsReread(this@BookActivity, id)
+                    updated.copy(id = id)
+                } else {
+                    val fresh = db.bookDao().getBookById(current.id) ?: return@withTransaction null
+                    val manual = manualInput ?: fresh.manualMinutes
+                    val result = updated.copy(
+                        manualMinutes = manual,
+                        totalMinutes = (fresh.totalMinutes - fresh.manualMinutes + manual).coerceAtLeast(0),
+                        pagesRead = fresh.pagesRead, pagesTotal = fresh.pagesTotal
+                    )
+                    db.bookDao().updateBook(result)
+                    BookActions.syncLastReading(this@BookActivity, result)
+                    result
+                }
+            }
+            if (saved == null) {
+                actionsEnabled(true)
+                val match = duplicate ?: return@launch finish()
+                AlertDialog.Builder(this@BookActivity)
+                    .setMessage("Такая книга уже есть. Открыть её карточку? Данные новой формы не сохранятся.")
+                    .setPositiveButton("Открыть") { _, _ -> open(this@BookActivity, match.id); finish() }
+                    .setNegativeButton("Вернуться", null).show()
+                return@launch
             }
             WidgetUpdater.update(this@BookActivity)
-            Toast.makeText(this@BookActivity, "Сохранено", Toast.LENGTH_SHORT).show()
+            if (read) readBook(saved)
+            else Toast.makeText(this@BookActivity, "Сохранено", Toast.LENGTH_SHORT).show()
             finish()
+        }
+    }
+
+    private suspend fun readBook(saved: Book) {
+        val pkg = saved.appPackage
+        val manual = pkg in com.readingtracker.ui.home.HomeFragment.OFF_PHONE
+        if (!manual && packageManager.getLaunchIntentForPackage(pkg) == null) {
+            Toast.makeText(this, "Сохранено. Читалка не установлена", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!Book.isOpen(saved.status)) BookActions.setStatus(this, saved.id, Book.STATUS_REREADING)
+        else if (saved.status == Book.STATUS_PAUSED) BookActions.setStatus(this, saved.id, Book.STATUS_READING)
+        when {
+            pkg == Book.PKG_ONLINE && saved.url.isNotBlank() ->
+                com.readingtracker.service.WebReading.open(this, saved.id, saved.url)
+            manual -> {
+                if (!ManualTimer.isRunningFor(saved.id)) ManualTimer.start(this, saved.id)
+                Toast.makeText(this, ManualTimer.hint(), Toast.LENGTH_LONG).show()
+            }
+            else -> {
+                com.readingtracker.Prefs.setPendingBook(this, pkg, saved.id)
+                com.readingtracker.launcher.ReaderLauncher.open(this, pkg)
+            }
         }
     }
 

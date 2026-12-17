@@ -33,6 +33,21 @@ interface BookDao {
     @Update
     suspend fun updateBook(book: Book)
 
+    @Query("UPDATE books SET totalMinutes = totalMinutes + :minutes WHERE id = :id")
+    suspend fun addMinutes(id: Long, minutes: Long)
+
+    @Query("UPDATE books SET genres = :genres WHERE id = :id AND TRIM(genres) = ''")
+    suspend fun fillGenres(id: Long, genres: String)
+
+    @Query("UPDATE books SET lastNotifiedAt = :now WHERE id = :id")
+    suspend fun markNotified(id: Long, now: Long)
+
+    @Query("UPDATE books SET statusAskAt = :untilTime WHERE id = :id AND status = 'reading'")
+    suspend fun deferQuestion(id: Long, untilTime: Long)
+
+    @Query("UPDATE books SET statusAskAt = :untilTime, needsStatusCheck = 0 WHERE id = :id AND status = 'reading'")
+    suspend fun deferNewBookQuestion(id: Long, untilTime: Long)
+
     @Delete
     suspend fun deleteBook(book: Book)
 

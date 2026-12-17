@@ -258,7 +258,10 @@ class ReaderAccessibilityService : AccessibilityService() {
     // (в оглавлении), current_page_text и total_pages_text — страницы.
 
     private fun svet(pkg: String, event: AccessibilityEvent) {
-        if (svetAt > 0) try { svetAuto(pkg, event) } catch (_: Exception) {}
+        if (svetAt > 0) try {
+            if (event.className?.toString()?.endsWith("ReaderActivity") == true) svetAt = 0
+            else if (event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED) svetAuto(pkg)
+        } catch (_: Exception) {}
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             if (clickText(event).split(' ').any { it == "Читать" }) readPressed(pkg)
             return
@@ -285,17 +288,13 @@ class ReaderAccessibilityService : AccessibilityService() {
         }
     }
 
-    // «Свет» по «читать» открывается на «Главной» (журнал 6–10 ноября). Служба нажимает вкладку
-    // «Мои книги» (описание «Мои книги Вкладка 1 из 3»), там — карточку книги: «Последняя активность
-    // 8 ноября 2026 г. Блэк Р. Как умирали динозавры…» или строку «На устройстве». Нажатие открывает книгу.
-    // Без названия (открытой книги нет) — остаёмся в «Моих книгах». Всё — не дольше 25 с после запуска.
-
+    // После перехода в «Мои книги» ищем заголовок среди видимых карточек.
+    // Если нужной книги нет, оставляем открытым список.
     private var svetAutoAt = 0L
 
-    private fun svetAuto(pkg: String, event: AccessibilityEvent) {
+    private fun svetAuto(pkg: String) {
         val now = System.currentTimeMillis()
-        if (now - svetAt > 25_000 || event.className?.toString()?.endsWith("ReaderActivity") == true) { svetAt = 0; return }
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) return
+        if (now - svetAt > 25_000) { svetAt = 0; return }
         if (now - svetAutoAt < 400) return
         svetAutoAt = now
         val root = rootInActiveWindow ?: return
@@ -303,27 +302,38 @@ class ReaderAccessibilityService : AccessibilityService() {
         val nodes = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
         fun walk(n: AccessibilityNodeInfo, depth: Int) {
             if (nodes.size >= 200 || depth > 30) return
-            n.desc()?.let { nodes += n to it }
+            if (n.isVisibleToUser) (n.desc() ?: n.str())?.let {
+                nodes += n to it.replace(' ', ' ').replace(' ', ' ')
+            }
             for (k in 0 until n.childCount) walk(n.getChild(k) ?: continue, depth + 1)
         }
         walk(root, 0)
-        val onMyBooks = nodes.any { it.second == "Мои книги" || it.second.startsWith("Последняя активность") }
+        val onMyBooks = nodes.any { it.second == "Мои книги" || it.second == "На устройстве" ||
+            it.second.startsWith("Последняя активность") }
         if (onMyBooks) {
-            val t = svetTitle?.let { ReaderScreen.normalize(it).take(30) }
+            val t = svetTitle?.let { ReaderScreen.normalize(it) }
             if (t.isNullOrEmpty()) { svetAt = 0; return }
-            val hit = nodes.firstOrNull { it.second.startsWith("Последняя активность") && ReaderScreen.normalize(it.second).contains(t) }
-                ?: nodes.firstOrNull { !it.second.startsWith("Мои книги") && ReaderScreen.normalize(it.second).contains(t) }
-            if (hit != null) {
-                clickNode(hit.first)
-                svetAt = 0
-            } else if (nodes.any { it.second.startsWith("Последняя активность") || it.second.startsWith("На устройстве") }) {
-                svetAt = 0          // список уже на экране, а книги в нём нет — дальше выбираешь сама
+            val matches = nodes.filter { (_, label) ->
+                val key = ReaderScreen.normalize(label)
+                key == t || key.endsWith(" $t") || (t.length >= 12 && key.contains(t))
             }
+            val hit = matches.firstOrNull { it.second.startsWith("Последняя активность") }
+                ?: matches.singleOrNull()
+            if (hit != null && clickNode(hit.first)) svetAt = 0
             return
         }
         if (!svetTabPressed) {
             val tab = nodes.firstOrNull { it.second.startsWith("Мои книги Вкладка") } ?: return
-            if (clickNode(tab.first)) svetTabPressed = true
+            if (clickNode(tab.first)) {
+                svetTabPressed = true
+                // Список иногда загружается до следующего разрешённого опроса.
+                val launch = svetAt
+                for (delay in listOf(500L, 1200L, 2400L)) {
+                    android.os.Handler(mainLooper).postDelayed({
+                        if (svetAt == launch && svetTabPressed && instance === this) runCatching { svetAuto(pkg) }
+                    }, delay)
+                }
+            }
         }
     }
 

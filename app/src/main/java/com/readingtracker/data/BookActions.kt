@@ -1,6 +1,8 @@
 package com.readingtracker.data
 
 import android.content.Context
+import androidx.room.withTransaction
+import com.readingtracker.service.ReaderScreen
 import androidx.core.app.NotificationManagerCompat
 import com.readingtracker.widget.WidgetUpdater
 
@@ -18,7 +20,7 @@ object BookActions {
         val now = System.currentTimeMillis()
         val endDate = when (status) {
             Book.STATUS_FINISHED, Book.STATUS_ABANDONED -> book.endDate ?: now
-            Book.STATUS_READING, Book.STATUS_REREADING -> null
+            Book.STATUS_READING, Book.STATUS_REREADING, Book.STATUS_PAUSED -> null
             else -> book.endDate
         }
         return book.copy(
@@ -31,13 +33,15 @@ object BookActions {
 
     suspend fun setStatus(context: Context, bookId: Long, status: String) {
         val db = AppDatabase.getInstance(context)
-        val book = db.bookDao().getBookById(bookId) ?: return
-        if (status == Book.STATUS_REREADING && book.status != Book.STATUS_REREADING) {
-            startReread(context, book)
-        } else {
-            val updated = applyStatus(book, status)
-            db.bookDao().updateBook(updated)
-            syncLastReading(context, updated)
+        db.withTransaction {
+            val book = db.bookDao().getBookById(bookId) ?: return@withTransaction
+            if (status == Book.STATUS_REREADING && book.status != Book.STATUS_REREADING) {
+                startReread(context, book)
+            } else {
+                val updated = applyStatus(book, status)
+                db.bookDao().updateBook(updated)
+                syncLastReading(context, updated)
+            }
         }
         NotificationManagerCompat.from(context).cancel(notificationId(bookId))
         WidgetUpdater.update(context)
@@ -57,6 +61,13 @@ object BookActions {
      */
     suspend fun startReread(context: Context, book: Book, now: Long = System.currentTimeMillis()) {
         val db = AppDatabase.getInstance(context)
+        db.withTransaction {
+            val current = db.bookDao().getBookById(book.id) ?: return@withTransaction
+            if (current.status != Book.STATUS_REREADING) appendReading(db, current, now)
+        }
+    }
+
+    private suspend fun appendReading(db: AppDatabase, book: Book, now: Long) {
         val dao = db.readingDao()
         val rs = dao.forBook(book.id)
         val closedStatus = if (book.status == Book.STATUS_FINISHED || book.status == Book.STATUS_ABANDONED) book.status
@@ -66,8 +77,7 @@ object BookActions {
                 endDate = book.endDate ?: now, status = closedStatus, reread = false))
         } else {
             val last = rs.last()
-            if (last.endDate == null || Book.isOpen(last.status))
-                dao.update(last.copy(endDate = last.endDate ?: now, status = closedStatus))
+            dao.update(last.copy(endDate = book.endDate ?: now, status = closedStatus))
         }
         dao.insert(Reading(bookId = book.id, number = (rs.maxOfOrNull { it.number } ?: 1) + 1,
             startDate = now, status = Book.STATUS_REREADING, reread = true))
@@ -87,17 +97,14 @@ object BookActions {
     /** «Позже»: спросить снова через неделю. */
     suspend fun askLater(context: Context, bookId: Long) {
         val db = AppDatabase.getInstance(context)
-        val book = db.bookDao().getBookById(bookId) ?: return
-        db.bookDao().updateBook(book.copy(statusAskAt = System.currentTimeMillis() + WEEK_MS))
+        db.bookDao().deferQuestion(bookId, System.currentTimeMillis() + WEEK_MS)
         NotificationManagerCompat.from(context).cancel(notificationId(bookId))
     }
 
     /** «Читаю одновременно»: новая книга не повод спрашивать; дальше — обычное правило трёх недель. */
     suspend fun readingTogether(context: Context, bookId: Long) {
         val db = AppDatabase.getInstance(context)
-        val book = db.bookDao().getBookById(bookId) ?: return
-        db.bookDao().updateBook(book.copy(needsStatusCheck = false,
-            statusAskAt = System.currentTimeMillis() + THREE_WEEKS_MS))
+        db.bookDao().deferNewBookQuestion(bookId, System.currentTimeMillis() + THREE_WEEKS_MS)
         NotificationManagerCompat.from(context).cancel(notificationId(bookId))
     }
 
@@ -118,7 +125,24 @@ object BookActions {
      */
     suspend fun addNewBook(context: Context, title: String, author: String, pkg: String, appName: String): Long {
         val db = AppDatabase.getInstance(context)
-        db.bookDao().findBook(title, author)?.let { return it.id }
+        val id = db.withTransaction {
+            existing(db, title, author)?.id ?: insertNew(db, title, author, pkg, appName)
+        }
+        WidgetUpdater.update(context)
+        return id
+    }
+
+    suspend fun existing(db: AppDatabase, title: String, author: String): Book? {
+        db.bookDao().findBook(title, author)?.let { return it }
+        val key = ReaderScreen.normalize(title)
+        if (key.isEmpty()) return null
+        val name = ReaderScreen.normalize(author)
+        return db.bookDao().getAllBooksSync().firstOrNull {
+            ReaderScreen.normalize(it.title) == key && ReaderScreen.normalize(it.author) == name
+        }
+    }
+
+    private suspend fun insertNew(db: AppDatabase, title: String, author: String, pkg: String, appName: String): Long {
         val previousId = db.sessionDao().getLastBookIdAnyApp()
         val newId = db.bookDao().insertBook(
             Book(title = title, author = author, appPackage = pkg, appName = appName)
@@ -129,14 +153,14 @@ object BookActions {
                 db.bookDao().updateBook(prev.copy(needsStatusCheck = true, statusAskAt = null))
             }
         }
-        WidgetUpdater.update(context)
         return newId
     }
 
     /** Сколько календарных дней книга в работе (включая первый и последний). */
     fun daysOnBook(book: Book, now: Long = System.currentTimeMillis()): Int {
         val end = book.endDate ?: now
-        return ((end - book.startDate) / DAY_MS).toInt().coerceAtLeast(0) + 1
+        fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        return (day(end).toEpochDay() - day(book.startDate).toEpochDay()).toInt().coerceAtLeast(0) + 1
     }
 
     fun isStatusDue(book: Book, now: Long = System.currentTimeMillis()): Boolean =

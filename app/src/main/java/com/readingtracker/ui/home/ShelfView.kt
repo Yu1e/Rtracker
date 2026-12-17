@@ -44,7 +44,7 @@ class ShelfView @JvmOverloads constructor(
     fun set(finishedIds: List<Long>, ghosts: Int) {
         this.bookIds = finishedIds
         this.ghosts = ghosts.coerceIn(0, 4)
-        contentDescription = "книг за месяц: ${finishedIds.size}" + if (ghosts > 0) ", читается: $ghosts" else ""
+        contentDescription = "книг за месяц: ${finishedIds.size}" + if (ghosts > 0) ", открыто: $ghosts" else ""
         invalidate()
     }
 
@@ -69,7 +69,7 @@ class ShelfView @JvmOverloads constructor(
         val k = if (small) 0.6f else 1f
         val lean = leaning(); val lie = ghosts - lean
         val leanW = when (lean) { 0 -> 0f; 1 -> 20f; 2 -> 30f; else -> 41f }
-        val lieW = if (lie > 0) 38f else 0f
+        val lieW = if (lie > 0) 44f else 0f
         return (leanW + lieW + if (lean > 0 && lie > 0) 1.5f else 0f) * k
     }
 
@@ -145,7 +145,7 @@ class ShelfView @JvmOverloads constructor(
         // Стоят домино: первый прислоняется к книгам, следующий — к предыдущему
         val angles = floatArrayOf(12f, 25f, 38f)
         val heights = floatArrayOf(42f, 39f, 36f)
-        val w = (if (small) 9f else 10.5f)
+        val w = (if (small) 6.3f else 10.5f)
         var prev: Triple<Float, Float, Float>? = null  // ширина, правый нижний угол, наклон
         for (i in 0 until lean) {
             val h = heights[i] * (if (small) 0.58f else 1f)
@@ -217,13 +217,13 @@ class ShelfView @JvmOverloads constructor(
             line.strokeCap = Paint.Cap.ROUND
             canvas.drawLine(94.6f, 62f, 94.6f, 16f, line)
         } else {
-            // Две полки: сначала заполняется верхняя, потом нижняя; призрачная — на нижней
+            // Две полки: сначала заполняется верхняя, потом нижняя; призрачные — на верхней
             val top = mutableListOf<Long>()
             var acc = 0f
             var i = 0
             while (i < bookIds.size) {
                 val w = spineFor(bookIds[i], true).w + 1.2f
-                if (acc + w > 62f) break
+                if (acc + w > 62f - ghostSpace(true)) break
                 acc += w; top += bookIds[i]; i++
             }
             val rest = bookIds.drop(i)
@@ -231,11 +231,11 @@ class ShelfView @JvmOverloads constructor(
             acc = 0f
             for (id in rest) {
                 val w = spineFor(id, true).w + 1.2f
-                if (acc + w > 70f - ghostSpace(true)) break
+                if (acc + w > 70f) break
                 acc += w; bottom += id
             }
-            row(canvas, wall, 29f, top, true, false)
-            val bottomLeft = row(canvas, wall, 61f, bottom, true, true)
+            row(canvas, wall, 29f, top, true, true)
+            val bottomLeft = row(canvas, wall, 61f, bottom, true, false)
             line.color = shelfColor; line.strokeWidth = 2.2f; line.strokeCap = Paint.Cap.BUTT
             canvas.drawLine(28f, 30f, 95.3f, 30f, line)
             canvas.drawLine(minOf(bottomLeft - 4f, 28f).coerceAtLeast(0f), 62f, 95.3f, 62f, line)

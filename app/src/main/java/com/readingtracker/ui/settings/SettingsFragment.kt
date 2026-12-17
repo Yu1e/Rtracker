@@ -285,7 +285,7 @@ class SettingsFragment : Fragment() {
         val date = SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("ru")).format(Date(parsed.created))
         AlertDialog.Builder(requireContext())
             .setTitle("Восстановить из копии?")
-            .setMessage("Копия от $date: книг ${parsed.books.size}, подходов к чтению ${parsed.sessions.size}.\n\n" +
+            .setMessage("Копия от $date: книг ${parsed.books.size}, сеансов чтения ${parsed.sessions.size}.\n\n" +
                 "Текущие данные будут заменены данными из копии.")
             .setPositiveButton("Восстановить") { _, _ ->
                 lifecycleScope.launch {
@@ -318,6 +318,7 @@ class SettingsFragment : Fragment() {
         val o = overlay ?: OverlayManager(ctx).also { overlay = it }
         try {
             o.show("Проверка пузырька", null, AppDatabase.getInstance(ctx),
+                detected = { "" to "" },
                 onContinue = { o.hide() }, onNewBook = { _, _ -> o.hide() }, onDismiss = { o.hide() })
         } catch (e: Exception) {
             Diag.set(ctx, Diag.ERROR, "${Diag.time()} тест пузырька: $e")

@@ -143,16 +143,20 @@ class StatsFragment : Fragment() {
         }
     }
 
+    private var renderJob: kotlinx.coroutines.Job? = null
+
     private fun renderAll() {
+        renderJob?.cancel()
         val all = books; val ses = sessions; val rds = readings
         // «читаю» включает и перечитывание
         val sel = selected.toSet().let { if (Book.STATUS_READING in it) it + Book.STATUS_REREADING else it }
-        viewLifecycleOwner.lifecycleScope.launch {
+        val showAll = selected.size == STATUSES.size
+        renderJob = viewLifecycleOwner.lifecycleScope.launch {
             val (full, filtered) = withContext(Dispatchers.Default) {
                 // Перечитанная книга считается по прочтениям — полноценно, каждое прочтение
                 val expanded = com.readingtracker.data.Readings.expand(all, ses, rds)
                 val f = StatsCalc.compute(expanded, ses)
-                if (selected.size == STATUSES.size) f to f
+                if (showAll) f to f
                 else {
                     val fb = expanded.filter { it.status in sel }
                     f to StatsCalc.compute(fb, com.readingtracker.data.Readings.sessionsWithStatus(all, ses, rds, sel))
@@ -294,7 +298,7 @@ class StatsFragment : Fragment() {
         }
 
         // Календарь
-        val calSub = card(SEC_CALENDAR, "календарь", note)
+        val calSub = card(SEC_CALENDAR, "минуты в календаре", note)
         // Месяц клетками по дням недели: в прошедших днях минуты, в будущих — числа; тыц — дата и время.
         // Палец вбок листает месяцы (вперёд — не дальше текущего); у прошлого месяца справа его название
         val heat = com.readingtracker.stats.MonthGridView(ctx)
@@ -440,24 +444,23 @@ class StatsFragment : Fragment() {
     /** Перечитывания: сколько книг и раз, время, дочитано, какие чаще. */
     private fun rereadsCard() {
         card(SEC_REREADS, "перечитывания", null)
-        val rr = readings.filter { it.reread }
-        if (rr.isEmpty()) { small("Перечитываний пока нет. Плитка «Перечитываю» — в карточке книги."); return }
         val now = System.currentTimeMillis()
         val bookById = books.associateBy { it.id }
-        var minutes = 0L
-        for ((id, list) in readings.groupBy { it.bookId }) {
-            val bk = bookById[id] ?: continue
-            com.readingtracker.data.Readings.parts(bk, list, sessions, now).filter { it.reading.reread }.forEach { minutes += it.minutes }
-        }
+        val rr = readings.groupBy { it.bookId }.flatMap { (id, list) ->
+            val bk = bookById[id] ?: return@flatMap emptyList()
+            com.readingtracker.data.Readings.parts(bk, list, sessions, now)
+        }.filter { it.reading.reread }
+        if (rr.isEmpty()) { small("Перечитываний пока нет. Плитка «Перечитываю» — в карточке книги."); return }
+        val minutes = rr.sumOf { it.minutes }
         val year = java.time.LocalDate.now().year
         fun yearOf(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).year
-        kv("книг перечитано", "${rr.map { it.bookId }.distinct().size}")
+        kv("книг перечитано", "${rr.map { it.reading.bookId }.distinct().size}")
         kv("перечитываний всего", "${rr.size}")
-        kv("дочитано при перечитывании", "${rr.count { it.status == Book.STATUS_FINISHED }}")
-        kv("в этом году", "${rr.count { yearOf(it.startDate) == year }}")
+        kv("дочитано при перечитывании", "${rr.count { it.reading.status == Book.STATUS_FINISHED }}")
+        kv("в этом году", "${rr.count { yearOf(it.reading.startDate) == year }}")
         kv("время на перечитывание", formatMinutes(minutes))
         val top = readings.groupBy { it.bookId }.mapValues { (_, l) -> l.size }
-            .filter { (id, _) -> rr.any { it.bookId == id } }
+            .filter { (id, _) -> rr.any { it.reading.bookId == id } }
             .entries.sortedByDescending { it.value }.take(5)
         if (top.isNotEmpty()) {
             small("чаще всего:")

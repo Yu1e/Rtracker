@@ -20,12 +20,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
-/**
- * Оценка-волна: на левом краю незажжённая звезда — «без оценки», дальше десять звёзд по пологой
- * волне (сама линия волны не рисуется, её выстраивают звёзды): в левой половине провал вниз (плохие, красный → жёлтый), в правой подъём (хорошие,
- * мятный → голубой → синий → фиолетовый). Палец ведут слева направо где угодно над шкалой —
- * звёзды зажигаются по одной: вспыхивают, светятся, переливаются и рассыпают звёздочки.
- */
+/** Десять звёзд. Свайп за левую границу первой снимает оценку. */
 class RatingWaveView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null
 ) : View(context, attrs) {
@@ -50,6 +45,7 @@ class RatingWaveView @JvmOverloads constructor(
         }
     var onChange: ((Int) -> Unit)? = null
 
+    private var nextSpark = 0L
     private val litAt = LongArray(11)
     private val rnd = Random(System.nanoTime())
 
@@ -74,15 +70,14 @@ class RatingWaveView @JvmOverloads constructor(
 
     // ── Геометрия ────────────────────────────────────────────────────────────
 
-    private val pad get() = 16 * d
+    private val pad get() = 22 * d
     /** Совсем пологая волна: неглубокий провал и такой же подъём. */
-    private val amp get() = 7 * d
+    private val amp get() = 3 * d
     private val mid get() = height / 2f + 4 * d
 
     private fun xAt(t: Float) = pad + t * (width - 2 * pad)
     private fun yAt(t: Float) = mid + amp * sin(2 * PI.toFloat() * t)
-    /** Где на волне стоит звезда i (0 — «без оценки» на самом краю). */
-    private fun tOf(i: Int) = if (i == 0) 0f else i / 10.4f + 0.02f
+    private fun tOf(i: Int) = (i - 1) / 9f
     private fun radius(i: Int) = (8.5f + i * 0.65f) * d
 
     // ── Касание ──────────────────────────────────────────────────────────────
@@ -92,8 +87,8 @@ class RatingWaveView @JvmOverloads constructor(
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                 // Шкалу ведут пальцем: экран не листается и не прокручивается
                 parent?.requestDisallowInterceptTouchEvent(true)
-                val t = ((e.x - pad) / (width - 2 * pad)).coerceIn(0f, 1f)
-                value = ((t - 0.02f) * 10.4f).roundToInt().coerceIn(0, 10)
+                val t = ((e.x - pad) / (width - 2 * pad).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                value = if (e.x < pad - 11 * d) 0 else 1 + (t * 9).roundToInt()
             }
             MotionEvent.ACTION_UP -> { parent?.requestDisallowInterceptTouchEvent(false); performClick() }
             MotionEvent.ACTION_CANCEL -> parent?.requestDisallowInterceptTouchEvent(false)
@@ -126,14 +121,14 @@ class RatingWaveView @JvmOverloads constructor(
 
         // Звёзды (оси нет: волну выстраивают сами звёзды)
         var animating = false
-        for (i in 0..10) {
+        for (i in 1..10) {
             val cx = xAt(tOf(i)); val cy = yAt(tOf(i))
             val on = i in 1..value
-            var r = if (i == 0) 9 * d else radius(i)
+            var r = radius(i)
             if (!on) {
                 starPath(cx, cy, r, 0f)
                 line.shader = null; line.strokeWidth = 1.5f * d
-                line.color = if (i == 0) RtColors.withAlpha(ink, 0.55f) else dim
+                line.color = dim
                 canvas.drawPath(star, line)
                 continue
             }
@@ -146,13 +141,14 @@ class RatingWaveView @JvmOverloads constructor(
             val age = (now - litAt[i]).toFloat()
             if (motion && litAt[i] > 0 && age < 450f) {
                 val k = age / 450f
-                r *= (0.4f + 1.0f * k + 0.45f * sin(PI.toFloat() * k)).coerceAtMost(1.45f)
+                r *= (0.4f + 0.6f * k + 0.45f * sin(PI.toFloat() * k)).coerceAtMost(1.45f)
                 animating = true
             }
             // Перелив: звезда дышит, свечение мерцает
-            val tw = if (motion) sin(now / 380f + i * 1.3f) else 0f
+            val tw = if (motion) sin(now / 650.0 + i * 1.3).toFloat() else 0f
             if (motion) animating = true
             val glowR = r * (2.3f + 0.35f * tw)
+            fill.alpha = 255
             fill.shader = RadialGradient(cx, cy, glowR,
                 intArrayOf(RtColors.withAlpha(c, 0.55f), RtColors.withAlpha(c, 0f)), null, Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, glowR, fill)
@@ -167,6 +163,11 @@ class RatingWaveView @JvmOverloads constructor(
                 fill.color = RtColors.withAlpha(Color.WHITE, 0.6f + 0.3f * tw)
                 canvas.drawCircle(cx, cy, r * 0.22f, fill)
             }
+        }
+
+        if (motion && !eink && value > 0 && now >= nextSpark) {
+            if (nextSpark != 0L && sparks.isEmpty()) burst(rnd.nextInt(1, value + 1), now)
+            nextSpark = now + 3200 + rnd.nextInt(2600)
         }
 
         // Звёздочки

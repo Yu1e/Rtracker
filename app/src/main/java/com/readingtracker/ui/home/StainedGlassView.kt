@@ -21,9 +21,8 @@ import kotlin.random.Random
 
 /**
  * «дней подряд» витражом: окно из 30 осколков цветного стекла в тёмных переплётах.
- * Прочитанный день — осколок загорается. Заполнение змейкой из угла, при каждом открытии
- * один из восьми порядков (четыре угла × по рядам или по столбцам), не тот, что в прошлый раз.
- * Узор осколков и их цвета тоже новые.
+ * Прочитанный день зажигает осколок. Узор и направление змейки определяет
+ * дата начала текущего цикла, поэтому при возврате на экран они сохраняются.
  * Каждые 30 дней окно начинается заново, о пройденных тридцати говорит розетка у заголовка.
  */
 class StainedGlassView @JvmOverloads constructor(
@@ -34,7 +33,7 @@ class StainedGlassView @JvmOverloads constructor(
     private val style = RtTheme.style(context)
     private val night = RtColors.isNight(context)
     private var streak = 0
-    private var seed = System.nanoTime()
+    private var seed = 0L
 
     /** Осколки в порядке заполнения, в dp. */
     private var cells: List<Cell> = emptyList()
@@ -47,14 +46,12 @@ class StainedGlassView @JvmOverloads constructor(
         style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
     }
 
-    fun set(streak: Int) {
+    fun set(streak: Int, cycle: Long) {
+        seed = cycle
         this.streak = streak.coerceAtLeast(0)
         contentDescription = "дней подряд: $streak"
         invalidate()
     }
-
-    /** Новый узор осколков. */
-    fun reshuffle() { seed = System.nanoTime(); cells = emptyList(); invalidate() }
 
     /** Сколько осколков горит: остаток от тридцати; ровно 30, 60… — окно полное. */
     private fun lit(): Int = when {
@@ -78,12 +75,7 @@ class StainedGlassView @JvmOverloads constructor(
                 r.toFloat(), c.toFloat()
             )
         }
-        // Порядок заполнения выбирается раз на узор (при смене размера не меняется)
-        if (variantSeed != seed) {
-            var v = rnd.nextInt(8)
-            if (v == lastVariant) v = (v + 1 + rnd.nextInt(7)) % 8
-            variant = v; variantSeed = seed; lastVariant = v
-        }
+        val variant = rnd.nextInt(8)
         val fromTop = variant and 1 == 0
         val fromRight = variant and 2 == 0
         val byRows = variant and 4 == 0
@@ -108,8 +100,6 @@ class StainedGlassView @JvmOverloads constructor(
         }
     }
 
-    private var variant = 0
-    private var variantSeed = Long.MIN_VALUE
 
     /**
      * Место осколка (ряд r, столбец c) в змейке: из угла (сверху/снизу, справа/слева),
@@ -207,9 +197,6 @@ class StainedGlassView @JvmOverloads constructor(
         const val CELLS = 30
         private const val COLS = 6
         private const val ROWS = 5
-
-        /** Порядок заполнения в прошлый раз — чтобы следующий был другим. */
-        private var lastVariant = -1
 
         private fun c(v: Long) = v.toInt()
 

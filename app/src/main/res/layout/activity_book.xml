@@ -38,7 +38,7 @@
                 android:id="@+id/etTitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:inputType="textCapSentences" />
+                android:inputType="textCapSentences|textMultiLine" />
         </com.google.android.material.textfield.TextInputLayout>
 
         <com.google.android.material.textfield.TextInputLayout
@@ -52,7 +52,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:completionThreshold="1"
-                android:inputType="textCapWords" />
+                android:inputType="textCapWords|textMultiLine" />
         </com.google.android.material.textfield.TextInputLayout>
 
         <TextView
@@ -183,7 +183,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Пойдёт в статистику: в общее время и суммы за месяц и год, поровну на дни книги."
+                android:text="Время учитывается в календаре и серии дней. Без даты окончания оно относится ко дню начала, с датой — распределяется по дням книги."
                 android:textColor="?android:attr/textColorSecondary"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -314,14 +314,6 @@
             style="@style/Widget.MaterialComponents.Button.TextButton" />
 
         <Button
-            android:id="@+id/btnOpenReader"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Открыть в читалке"
-            android:visibility="gone"
-            style="@style/Widget.MaterialComponents.Button.OutlinedButton" />
-
-        <Button
             android:id="@+id/btnDelete"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -332,13 +324,27 @@
     </LinearLayout>
 </ScrollView>
 
-    <Button
-        android:id="@+id/btnSave"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginStart="16dp"
-        android:layout_marginEnd="16dp"
-        android:layout_marginTop="6dp"
-        android:layout_marginBottom="10dp"
-        android:text="Сохранить" />
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp">
+        <Button
+            android:id="@+id/btnSave"
+            android:layout_width="0dp"
+            android:layout_weight="1.25"
+            android:layout_height="wrap_content"
+            android:textAllCaps="false"
+            android:text="Сохранить" />
+        <Button
+            android:id="@+id/btnOpenReader"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:layout_height="wrap_content"
+            android:textAllCaps="false"
+            android:text="Читать" />
+    </LinearLayout>
 </LinearLayout>

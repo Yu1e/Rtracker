@@ -22,7 +22,9 @@ object Readings {
             val hi = rs.getOrNull(i + 1)?.startDate ?: Long.MAX_VALUE
             val m = own.filter { it.startTime >= lo && it.startTime < hi }.sumOf { sessionMinutes(it, now) } +
                 if (i == 0) book.manualMinutes else 0L
-            Part(r, m)
+            // У старых карточек последнее прочтение могло остаться с прежним статусом.
+            val current = if (i == rs.lastIndex) r.copy(status = book.status, endDate = book.endDate) else r
+            Part(current, m)
         }
     }
 
@@ -54,7 +56,7 @@ object Readings {
             if (rs.isNullOrEmpty()) bookById[s.bookId]?.status in statuses
             else {
                 val i = rs.indexOfLast { it.startDate <= s.startTime }.coerceAtLeast(0)
-                rs[i].status in statuses
+                (if (i == rs.lastIndex) bookById[s.bookId]?.status else rs[i].status) in statuses
             }
         }
     }

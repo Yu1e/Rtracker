@@ -130,6 +130,22 @@ object ReaderScreen {
         return (cutX && x.length >= 6 && y.startsWith(x)) || (cutY && y.length >= 6 && x.startsWith(y))
     }
 
+    /** Только для предложения продолжить. Совпадение по опечатке не объединяет карточки. */
+    fun possibleTypo(first: String, second: String): Boolean {
+        val x = normalize(first)
+        val y = normalize(second)
+        if (minOf(x.length, y.length) < 6 || kotlin.math.abs(x.length - y.length) > 1 || x == y) return false
+        val short = if (x.length <= y.length) x else y
+        val long = if (x.length <= y.length) y else x
+        val i = short.commonPrefixWith(long).length
+        if (!long[i].isLetter()) return false
+        if (short.length < long.length) return short.substring(i) == long.substring(i + 1)
+        if (!short[i].isLetter()) return false
+        return short.substring(i + 1) == long.substring(i + 1) ||
+            (i + 1 < short.length && short[i] == long[i + 1] && short[i + 1] == long[i] &&
+                short.substring(i + 2) == long.substring(i + 2))
+    }
+
     fun normalize(t: String): String = t.lowercase()
         .replace('ё', 'е')
         .replace(Regex("[«»\"“”„…]|\\.\\.\\."), "")

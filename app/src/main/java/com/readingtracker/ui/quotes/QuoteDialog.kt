@@ -63,7 +63,7 @@ object QuoteDialog {
             menu.show()
         }
         val etText = EditText(activity).apply {
-            hint = "текст цитаты"; textSize = 15f; minLines = 3; maxLines = 12
+            hint = "текст цитаты"; textSize = 15f; minLines = 3
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         }
         val etTags = EditText(activity).apply {
@@ -74,7 +74,7 @@ object QuoteDialog {
 
         AlertDialog.Builder(activity)
             .setTitle("цитата")
-            .setView(box)
+            .setView(android.widget.ScrollView(activity).apply { addView(box) })
             .setPositiveButton("Сохранить") { _, _ ->
                 val t = etText.text.toString().trim()
                 if (t.isEmpty()) { Toast.makeText(activity, "Цитата пустая", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
