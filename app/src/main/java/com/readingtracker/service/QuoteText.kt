@@ -42,7 +42,7 @@ object QuoteText {
         paragraphs.map { p ->
             val one = p.replace('­', ' ').replace(Regex("[ \\t\\r\\n\\u00A0]+"), " ").trim()
             if (dehyphen) unhyphen(one) else one
-        }.filter { it.isNotEmpty() }.distinct().joinToString("\n\n")
+        }.filter { it.isNotEmpty() }.joinToString("\n\n")
 
     private val HYPHEN = Regex("([А-Яа-яЁё]+)-([а-яё]+)")
 
@@ -226,31 +226,35 @@ object QuoteText {
 
     class Merge(val text: String, val shift: Int, val pageStart: Int, val pageEnd: Int)
 
-    /**
-     * Подклеить страницу page к тексту buf: в конец (atEnd) или в начало. Абзацы, которые уже есть
-     * в buf (в «Свете» абзац на стыке страниц виден целиком на обеих), второй раз не добавляются.
-     * shift — на сколько сдвинулся старый текст (при подклейке в начало), pageStart..pageEnd — где
-     * в новом тексте оказалась страница.
-     */
+    /** Убираем только общий стык страниц. Реплика внутри текста может повторяться.
+     * Позиции относятся к результату, pageEnd — исключающая граница. */
     fun merge(buf: String, page: String, atEnd: Boolean): Merge {
+        if (page.isBlank()) {
+            val edge = if (atEnd) buf.length else 0
+            return Merge(buf, 0, edge, edge)
+        }
         if (buf.isEmpty()) return Merge(page, 0, 0, page.length)
-        val have = buf.split("\n\n")
-        val paras = page.split("\n\n").filter { it.isNotBlank() }
-        val fresh = paras.filter { it !in have }
-        if (atEnd) {
-            val text = if (fresh.isEmpty()) buf else buf + "\n\n" + fresh.joinToString("\n\n")
-            val last = paras.lastOrNull() ?: return Merge(buf, 0, buf.length, buf.length)
-            val firstPos = paras.firstOrNull()?.let { text.indexOf(it) }?.takeIf { it >= 0 } ?: buf.length
-            val lastPos = text.lastIndexOf(last)
-            return Merge(text, 0, firstPos, if (lastPos >= 0) lastPos + last.length else text.length)
+        val sep = "\n\n"
+        val parts = page.split(sep)
+        // Сравниваем целые абзацы, начиная с наибольшего возможного перекрытия.
+        var overlap = page.length
+        for (i in parts.indices) {
+            val offset = if (atEnd) buf.length - overlap else 0
+            val start = if (atEnd) 0 else page.length - overlap
+            if (buf.length >= overlap &&
+                (buf.length == overlap || if (atEnd) buf.startsWith(sep, offset - sep.length)
+                    else buf.startsWith(sep, overlap)) &&
+                buf.regionMatches(offset, page, start, overlap)) break
+            overlap -= parts[if (atEnd) parts.lastIndex - i else i].length + sep.length
+        }
+        val gap = if (overlap > 0) "" else sep
+        val shared = overlap.coerceAtLeast(0)
+        return if (atEnd) {
+            val text = buf + gap + page.drop(shared)
+            Merge(text, 0, text.length - page.length, text.length)
         } else {
-            val add = if (fresh.isEmpty()) "" else fresh.joinToString("\n\n") + "\n\n"
-            val text = add + buf
-            val first = paras.firstOrNull() ?: return Merge(buf, 0, 0, 0)
-            val firstPos = text.indexOf(first).coerceAtLeast(0)
-            val last = paras.last()
-            val lastPos = text.indexOf(last, firstPos)
-            return Merge(text, add.length, firstPos, if (lastPos >= 0) lastPos + last.length else add.length)
+            val prefix = page.dropLast(shared) + gap
+            Merge(prefix + buf, prefix.length, 0, page.length)
         }
     }
 }

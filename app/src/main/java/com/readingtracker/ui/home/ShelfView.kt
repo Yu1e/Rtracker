@@ -200,8 +200,9 @@ class ShelfView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.save()
-        canvas.scale(d, d)
-        canvas.translate(width / d - 96f, height / d - 64f)
+        val scale = minOf(d, width / 96f, height / 64f)
+        canvas.translate(width - 96f * scale, height - 64f * scale)
+        canvas.scale(scale, scale)
         val shelfColor = col(R.color.rt_shelf)
         val wall = 94f
 
@@ -209,7 +210,7 @@ class ShelfView @JvmOverloads constructor(
         fun rowWidth(ids: List<Long>, small: Boolean): Float =
             ids.sumOf { (spineFor(it, small).w + 1.2f).toDouble() }.toFloat() + ghostSpace(small)
 
-        val oneRowFits = rowWidth(bookIds, false) <= 86f
+        val oneRowFits = bookIds.isEmpty() || rowWidth(bookIds, false) <= 86f
         if (oneRowFits) {
             val left = row(canvas, wall, 61f, bookIds, false, true)
             line.color = shelfColor; line.strokeWidth = 2.5f; line.strokeCap = Paint.Cap.BUTT

@@ -116,6 +116,10 @@
 
             <Button
                 android:id="@+id/btnStartDate"
+                android:singleLine="false"
+                android:textAllCaps="false"
+                android:paddingHorizontal="6dp"
+                android:breakStrategy="balanced"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
@@ -124,6 +128,10 @@
 
             <Button
                 android:id="@+id/btnEndDate"
+                android:singleLine="false"
+                android:textAllCaps="false"
+                android:paddingHorizontal="6dp"
+                android:breakStrategy="balanced"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"

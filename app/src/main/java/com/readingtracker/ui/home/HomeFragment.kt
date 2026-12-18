@@ -177,7 +177,7 @@ class HomeFragment : Fragment() {
             count.setSpan(ForegroundColorSpan(plusColor), start, count.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         b.tvMonthCount.text = count
-        b.shelf.set(d.finishedThisMonth.map { it.id }, d.ghosts)
+        b.shelf.set(d.finishedThisMonth.map { it.id }, d.pending)
 
         // Читалки
         val readers = Constants.detectTrackedApps(ctx).entries.distinctBy { it.value }.take(4)

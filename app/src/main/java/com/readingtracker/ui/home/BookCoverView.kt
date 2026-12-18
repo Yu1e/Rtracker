@@ -51,6 +51,7 @@ class BookCoverView @JvmOverloads constructor(
     private var shuffleSeed: Long = System.nanoTime()
     private var placed: List<Placed> = emptyList()  // снизу вверх
     private var titleLayout: StaticLayout? = null
+    private var authorLayout: StaticLayout? = null
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -66,6 +67,7 @@ class BookCoverView @JvmOverloads constructor(
         this.activeDays = activeDays
         this.progress = progress?.coerceIn(0f, 1f)
         titleLayout = null
+        authorLayout = null
         arrange()
         val top = this.items.firstOrNull()
         contentDescription = buildString {
@@ -84,6 +86,7 @@ class BookCoverView @JvmOverloads constructor(
         activeDays = 0
         progress = null
         titleLayout = null
+        authorLayout = null
         placed = emptyList()
         contentDescription = text
         invalidate()
@@ -156,21 +159,36 @@ class BookCoverView @JvmOverloads constructor(
         setMeasuredDimension(resolveSize((W * d).toInt(), widthMeasureSpec), resolveSize((H * d).toInt(), heightMeasureSpec))
     }
 
-    private fun buildTitle(text: String, hasBook: Boolean): StaticLayout {
+    /** Переносим текст в пределах обложки. Сначала пробуем обычный кегль,
+     * уменьшаем только при нехватке места. Не заходим под манжетку. */
+    private fun fitText(text: String, paint: TextPaint, size: Int, minimum: Int,
+                        available: Int, spacing: Float): StaticLayout {
+        val width = 118
+        val words = text.split(Regex("\\s+"))
+        fun layout(lines: Int) = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(0f, spacing)
+            .setIncludePad(false)
+            .setMaxLines(lines)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+        for (pt in size downTo minimum) {
+            paint.textSize = pt.toFloat()
+            if (pt > minimum && words.any { paint.measureText(it) > width }) continue
+            val result = layout(12)
+            if (result.height <= available) return result
+            if (pt == minimum) {
+                val count = (1..result.lineCount).lastOrNull { result.getLineBottom(it - 1) <= available }
+                return layout(count ?: 1)
+            }
+        }
+        error("Нет подходящего кегля")
+    }
+
+    private fun buildTitle(text: String, hasBook: Boolean, available: Int): StaticLayout {
         titlePaint.color = col(if (hasBook) R.color.rt_ink else R.color.rt_ink2)
         titlePaint.typeface = if (hasBook) Fonts.semibold(context) else Fonts.regular(context)
-        val width = (150f - 20f - 12f).toInt()
-        // Длинное слово не рвём посередине: уменьшаем кегль, пока самое длинное слово не влезет
-        titlePaint.textSize = 19f
-        val longest = text.split(Regex("\\s+")).maxByOrNull { titlePaint.measureText(it) } ?: ""
-        while (titlePaint.textSize > 13f && titlePaint.measureText(longest) > width) titlePaint.textSize -= 1f
-        return StaticLayout.Builder.obtain(text, 0, text.length, titlePaint, width)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(0f, 1.15f)
-            .setMaxLines(if (hasBook) 4 else 5)
-            .setEllipsize(TextUtils.TruncateAt.END)
-            .setIncludePad(false)
-            .build()
+        return fitText(text, titlePaint, 19, 12, available, 1.10f)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -252,12 +270,12 @@ class BookCoverView @JvmOverloads constructor(
         val author = item?.author ?: ""
         if (author.isNotBlank()) {
             authorPaint.color = col(R.color.rt_ink2)
-            val lines = StaticLayout.Builder.obtain(author, 0, author.length, authorPaint, 118)
-                .setIncludePad(false).setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).build()
+            val lines = authorLayout ?: fitText(author, authorPaint, 12, 10, 48, 1f)
+                .also { authorLayout = it }
             canvas.save(); canvas.translate(20f, y); lines.draw(canvas); canvas.restore()
             y += lines.height + 5f
         }
-        val tl = titleLayout ?: buildTitle(item?.title ?: emptyText, item != null).also { titleLayout = it }
+        val tl = titleLayout ?: buildTitle(item?.title ?: emptyText, item != null, (135f - y).toInt()).also { titleLayout = it }
         canvas.save(); canvas.translate(20f, y)
         val scale = minOf(1f, (135f - y) / tl.height.coerceAtLeast(1))
         canvas.scale(scale, scale)

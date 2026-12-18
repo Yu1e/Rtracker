@@ -86,6 +86,20 @@ data class HomeData(
                     !it.endDate.toDate().isBefore(monthStart) && !it.endDate.toDate().isAfter(today)
             }.sortedBy { it.endDate }
 
+            // Пустой витраж уже принадлежит следующей серии. До первого заполнения
+            // его рисунок определяется последним днём чтения ДО перерыва.
+            val lastDay = if (st.readToday) today else today.minusDays(1)
+            val streakStart = lastDay.minusDays(st.currentStreak.toLong() - 1)
+            val glassSeed = if (st.currentStreak <= StainedGlassView.CELLS) {
+                val previous = st.dayMinutes.asSequence()
+                    .filter { (day, minutes) -> minutes > 0 && day < streakStart }
+                    .maxOfOrNull { it.key }
+                -(previous?.toEpochDay() ?: 0L)
+            } else {
+                lastDay.toEpochDay() - (st.currentStreak - 1) % StainedGlassView.CELLS
+            }
+            val pending = books.count { Book.isOpen(it.status) }
+
             return HomeData(
                 today = today,
                 dayNumber = dayNumber,
@@ -97,16 +111,11 @@ data class HomeData(
                 bookMinutes = bookMinutes,
                 activeDays = activeDays,
                 finishedThisMonth = finished,
-                ghosts = books.count { Book.isOpen(it.status) }.coerceAtMost(4),
-                pending = books.count { Book.isOpen(it.status) },
+                ghosts = pending.coerceAtMost(4),
+                pending = pending,
                 todayMinutes = st.todayMinutes,
                 streak = st.currentStreak,
-                glassSeed = if (st.currentStreak == 0) {
-                    -(st.dayMinutes.filterValues { it > 0 }.keys.maxOrNull()?.toEpochDay() ?: 0L)
-                } else {
-                    val lastDay = if (st.readToday) today else today.minusDays(1)
-                    lastDay.toEpochDay() - (st.currentStreak - 1) % StainedGlassView.CELLS
-                },
+                glassSeed = glassSeed,
                 record = maxOf(st.bestStreak, st.currentStreak)
             )
         }

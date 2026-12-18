@@ -185,4 +185,81 @@ class RegressionTest {
         assertTrue(BookMerge.similar(a,a.copy(id=2,author="Полонскаа", appPackage="custom")))
         assertFalse(BookMerge.similar(a,a.copy(id=3,author="Иванов")))
     }
+
+    @Test fun emptyGlassAndFirstDayAfterBreakHaveTheSamePattern() {
+        val yesterday = manual(15).copy(startDate=at(date.minusDays(3)))
+        val empty = HomeData.compute(listOf(yesterday), emptyList(), now=now)
+        val first = HomeData.compute(listOf(yesterday, manual(5).copy(id=2)), emptyList(), now=now)
+        assertEquals(0, empty.streak)
+        assertEquals(1, first.streak)
+        assertEquals(empty.glassSeed, first.glassSeed)
+        assertEquals(HomeData.compute(emptyList(),emptyList(),now=now).glassSeed,
+            HomeData.compute(listOf(manual(10)),emptyList(),now=now).glassSeed)
+    }
+
+    @Test fun secondGlassStaysUntilSixtyDays() {
+        fun seed(n: Int): Long {
+            val end = at(date.plusDays(n - 1L))
+            val b = manual(n.toLong()).copy(status=Book.STATUS_FINISHED, endDate=end)
+            return HomeData.compute(listOf(b),emptyList(),now=end).glassSeed
+        }
+        assertEquals(seed(31),seed(60))
+        assertNotEquals(seed(60),seed(61))
+    }
+
+    @Test fun allOpenBooksCountEvenWhenThereAreOnlyFourSilhouettes() {
+        val open = (1L..10).map { book.copy(id=it, status=when(it) {
+            in 1L..6L -> Book.STATUS_PAUSED
+            7L -> Book.STATUS_REREADING
+            else -> Book.STATUS_READING
+        }) }
+        val finished = (11L..18).map { book.copy(id=it, status=Book.STATUS_FINISHED, endDate=now) }
+        val home = HomeData.compute(open + finished,emptyList(),now=now)
+        assertEquals(8,home.finishedThisMonth.size)
+        assertEquals(10,home.pending)
+        assertEquals(4,home.ghosts)
+        assertEquals(3,home.reading.size)
+    }
+
+    @Test fun datesKeepBothYearsAndIgnoreTimeWithinADay() {
+        val b = book.copy(status=Book.STATUS_FINISHED, endDate=now)
+        assertEquals("1 декабря 2026", Exporter.whenText(b))
+        assertEquals("31 декабря 2025 — 1 декабря 2026",
+            Exporter.whenText(b.copy(startDate=at(LocalDate.of(2025,12,31)))))
+    }
+
+    @Test fun quotePreservesRepetitionsAwayFromPageBoundary() {
+        val a = QuoteText.cleanPage(listOf("Да.", "Когда?", "Да."), false)
+        assertEquals("Да.\n\nКогда?\n\nДа.", a)
+        val b = "Да.\n\nСейчас.\n\nКогда?"
+        val m = QuoteText.merge(a,b,true)
+        assertEquals("$a\n\nСейчас.\n\nКогда?", m.text)
+        assertEquals(b, m.text.substring(m.pageStart,m.pageEnd))
+        assertEquals(0,m.shift)
+        assertEquals(m.text,QuoteText.merge(m.text,b,true).text)
+    }
+
+    @Test fun quoteCanGrowAtEitherEndAndKeepsSelection() {
+        val left = "Один.\n\nДва.\n\nТри."
+        val right = "Два.\n\nТри.\n\nЧетыре."
+        val m = QuoteText.merge(right,left,false)
+        assertEquals("Один.\n\n$right",m.text)
+        assertEquals(m.text,QuoteText.merge(left,right,true).text)
+        assertEquals(left,m.text.substring(m.pageStart,m.pageEnd))
+        assertEquals(right,m.text.substring(m.shift))
+        assertEquals(0,QuoteText.merge(m.text,left,false).shift)
+        assertEquals("Не тут.\n\nтут.",QuoteText.merge("Не тут.","тут.",true).text)
+        assertEquals("тут.\n\nтут. И там.",QuoteText.merge("тут. И там.","тут.",false).text)
+    }
+
+    @Test fun sequentialPagesKeepExactOrder() {
+        var buf = "0"
+        for (i in 1..100) {
+            val page = "${i - 1}\n\n$i"
+            val m = QuoteText.merge(buf,page,true)
+            assertEquals(page,m.text.substring(m.pageStart,m.pageEnd))
+            buf = m.text
+        }
+        assertEquals((0..100).joinToString("\n\n"),buf)
+    }
 }

@@ -130,7 +130,7 @@ object QuoteCatcher {
             val view = serviceRef?.get() ?: return@Runnable
             if (!Prefs.quotes(view) || view.rootInActiveWindow?.packageName?.toString() != pkg) return@Runnable
             val page = pageParagraphs(pkg)
-            if (QuoteText.usablePage(page) && QuoteOverlay.acceptsTurn(pkg)) QuoteOverlay.appendVisiblePage(page)
+            if (QuoteText.usablePage(page)) QuoteOverlay.appendVisiblePage(pkg, page)
         }
         pageCheck = check
         handler.postDelayed(check, 550)
@@ -267,7 +267,7 @@ object QuoteCatcher {
                 val text = QuoteText.cleanPage(page, false)
                 pageParas = emptyList()
                 log(service, pkg, "открываю страницу, ${text.length} знаков")
-                if (QuoteOverlay.isCollecting) QuoteOverlay.appendVisiblePage(page)
+                if (QuoteOverlay.isCollecting) QuoteOverlay.appendVisiblePage(pkg, page)
                 else QuoteOverlay.show(service.applicationContext, pkg, text, page)
             } else probe(service.applicationContext, pkg)
         }, 450)
@@ -402,7 +402,7 @@ object QuoteCatcher {
                 else -> paras += StringBuilder(f)
             }
         }
-        return paras.map { it.toString() }.distinct()
+        return paras.map { it.toString() }
     }
 
     /** Невидимое окошко на миг забирает фокус: только так можно прочитать буфер обмена. */
@@ -441,7 +441,7 @@ object QuoteCatcher {
             val page = pageParas
             pageParas = emptyList()
             collapse(pkg)
-            if (QuoteOverlay.collectingFor(pkg)) QuoteOverlay.appendVisiblePage(page)
+            if (QuoteOverlay.isCollecting) QuoteOverlay.appendVisiblePage(pkg, page)
             else QuoteOverlay.show(ctx,pkg,QuoteText.cleanPage(page,false),page)
             return
         }
@@ -485,7 +485,7 @@ object QuoteCatcher {
                     lastText = t
                     lastTextAt = System.currentTimeMillis()
                     log(ctx, pkg, "длинная цитата: дописываю ${t.length} знаков")
-                    QuoteOverlay.onCopied(t)
+                    QuoteOverlay.onCopied(pkg, t)
                 }
                 else -> {
                     lastText = t

@@ -79,6 +79,7 @@ object QuoteOverlay {
             screen.sameTitle(expected,screen.title)
     }
     private var pagesAdded = 0
+    private val seenPages = mutableSetOf<String>()
 
     private class Pal(val bg: Int, val ink: Int, val ink2: Int, val line: Int, val accent: Int, val onAccent: Int)
 
@@ -128,6 +129,8 @@ object QuoteOverlay {
             val r = if (whole) page.indices else QuoteText.locate(page, text)
             if (r != null) { s = r.first; e = r.last + 1; freeText = "" } else { s = -1; e = -1; freeText = text }
             strip = false; pagesAdded = 0; previous = null
+            seenPages.clear()
+            if (page.isNotBlank()) seenPages.add(page)
             buildCard(ctx)
         }
     }
@@ -151,7 +154,9 @@ object QuoteOverlay {
     // ── Полоска «длинная цитата» ──────────────────────────────────────────────
 
     /** Новое «Копировать», пока окно свёрнуто: кусок дописывается (или цитата растягивается до него). */
-    fun onCopied(text: String) {
+    fun onCopied(source: String, text: String) {
+        if (!acceptsTurn(source)) return
+        val before = quoteNow()
         val ctx = appCtx ?: return
         val r = if (page.isNotEmpty()) QuoteText.locate(page, text) else null
         if (r != null && s >= 0) {
@@ -162,39 +167,44 @@ object QuoteOverlay {
             freeText = if (now.isBlank()) text else "$now $text"
             s = -1; e = -1
         }
+        if (quoteNow() == before) return
         pagesAdded++
         toast(ctx, "Дописано к цитате")
         buildStrip(ctx)
     }
 
-    fun appendVisiblePage(paragraphs: List<String>) {
-        if (isCollecting) appCtx?.let { addPage(it, atEnd = true, paras = paragraphs) }
+    fun appendVisiblePage(source: String, paragraphs: List<String>) {
+        if (acceptsTurn(source)) appCtx?.let { addPage(it, atEnd = true, paras = paragraphs) }
     }
 
     private fun addPage(ctx: Context, atEnd: Boolean, paras: List<String> = QuoteCatcher.pageParagraphs(pkg)) {
+        if (!acceptsTurn(pkg)) return
         val title = books.firstOrNull { it.id == bookId }?.title
         val add = QuoteText.cleanPage(QuoteText.withoutHeader(paras, title), dehyphen)
         if (add.isEmpty()) {
             toast(ctx, "Страница не видна трекеру: выдели следующий кусок и скопируй — он допишется")
             return
         }
-        if (atEnd && quoteNow().endsWith(add)) return
-        if (s < 0 && freeText.isNotBlank()) sync(freeText)
-        val m = QuoteText.merge(page, add, atEnd)
-        if (m.text == page && s == 0 && e == page.length) {
-            toast(ctx, "Эта страница уже в цитате")
-            return
+        // Повторное событие о том же экране не должно расширить выделение
+        // до всей страницы или затереть ручную правку.
+        if (add in seenPages) {
+            val edge = if (atEnd) page.endsWith(add) else page.startsWith(add)
+            if (QuoteCatcher.names[pkg] == "Свет" || s < 0 || !edge) return
         }
+        val before = quoteNow()
+        val m = QuoteText.merge(page, add, atEnd)
+        seenPages.add(add)
         if (s >= 0) {
             s += m.shift; e += m.shift
-            page = m.text
             if (atEnd) e = maxOf(e, m.pageEnd) else s = minOf(s, m.pageStart)
         } else {
-            // Цитата не на странице (правлена руками): новые абзацы дописываются к тексту
-            val fresh = add.split("\n\n").filter { it !in page.split("\n\n") }.joinToString("\n\n")
-            page = m.text
-            if (fresh.isNotEmpty()) freeText = if (atEnd) "$freeText\n\n$fresh".trim() else "$fresh\n\n$freeText".trim()
+            val fresh = if (atEnd) m.text.drop(page.length) else m.text.take(m.shift)
+            if (fresh.isBlank()) return
+            freeText = if (page.isEmpty()) QuoteText.merge(freeText, add, atEnd).text
+                else if (atEnd) freeText + fresh else fresh + freeText
         }
+        page = m.text
+        if (quoteNow() == before) return
         pagesAdded++
         buildStrip(ctx)
     }
@@ -368,7 +378,12 @@ object QuoteOverlay {
         links.addView(label("длинная: ещё страницы", 13f, p.accent).apply {
             setPadding(0, px(8f), 0, px(2f))
             setOnClickListener {
-                sync(etText.text.toString())
+                val typed = etText.text.toString()
+                if (typed != quoteNow()) {
+                    // Нечёткий поиск на странице может отменить правку кавычек, «ё» или пробелов.
+                    freeText = typed
+                    s = -1; e = -1
+                }
                 tagsText = currentTags?.text?.toString() ?: tagsText
                 hideKeyboard(ctx, etText)
                 buildStrip(ctx)

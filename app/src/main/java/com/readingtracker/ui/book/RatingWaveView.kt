@@ -37,8 +37,14 @@ class RatingWaveView @JvmOverloads constructor(
             val old = field
             field = nv
             val now = SystemClock.uptimeMillis()
-            // Новые зажжённые звёзды вспыхивают и рассыпают звёздочки
-            for (i in old + 1..nv) { litAt[i] = now; burst(i, now) }
+            // При касании десятой звезды искры летят из-под пальца, а не из всего ряда.
+            if (nv == 0) {
+                sparks.clear()
+                nextSpark = 0L
+            } else if (nv > old && isPressed) {
+                for (i in old + 1..nv) litAt[i] = now
+                burst(nv, now)
+            }
             contentDescription = if (nv == 0) "оценка: без оценки" else "оценка: $nv из 10"
             onChange?.invoke(nv)
             invalidate()
@@ -58,6 +64,11 @@ class RatingWaveView @JvmOverloads constructor(
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
     private val star = Path()
+    private val halos = Array(10) { i ->
+        val c = COLORS[i]
+        RadialGradient(0f, 0f, 1f, RtColors.withAlpha(c, 0.55f),
+            RtColors.withAlpha(c, 0f), Shader.TileMode.CLAMP)
+    }
 
     init {
         isClickable = true
@@ -85,13 +96,17 @@ class RatingWaveView @JvmOverloads constructor(
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                isPressed = true
                 // Шкалу ведут пальцем: экран не листается и не прокручивается
                 parent?.requestDisallowInterceptTouchEvent(true)
                 val t = ((e.x - pad) / (width - 2 * pad).coerceAtLeast(1f)).coerceIn(0f, 1f)
                 value = if (e.x < pad - 11 * d) 0 else 1 + (t * 9).roundToInt()
             }
-            MotionEvent.ACTION_UP -> { parent?.requestDisallowInterceptTouchEvent(false); performClick() }
-            MotionEvent.ACTION_CANCEL -> parent?.requestDisallowInterceptTouchEvent(false)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                isPressed = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                if (e.actionMasked == MotionEvent.ACTION_UP) performClick()
+            }
         }
         return true
     }
@@ -137,11 +152,12 @@ class RatingWaveView @JvmOverloads constructor(
                 starPath(cx, cy, r, 0f); fill.shader = null; fill.color = Color.BLACK
                 canvas.drawPath(star, fill); continue
             }
-            // Вспышка при зажигании: звезда вырастает с перелётом
+            // Плавный импульс начинается и заканчивается при обычном радиусе.
             val age = (now - litAt[i]).toFloat()
             if (motion && litAt[i] > 0 && age < 450f) {
                 val k = age / 450f
-                r *= (0.4f + 0.6f * k + 0.45f * sin(PI.toFloat() * k)).coerceAtMost(1.45f)
+                val pulse = sin(PI.toFloat() * k)
+                r *= 1f + 0.10f * pulse * pulse
                 animating = true
             }
             // Перелив: звезда дышит, свечение мерцает
@@ -149,9 +165,12 @@ class RatingWaveView @JvmOverloads constructor(
             if (motion) animating = true
             val glowR = r * (2.3f + 0.35f * tw)
             fill.alpha = 255
-            fill.shader = RadialGradient(cx, cy, glowR,
-                intArrayOf(RtColors.withAlpha(c, 0.55f), RtColors.withAlpha(c, 0f)), null, Shader.TileMode.CLAMP)
-            canvas.drawCircle(cx, cy, glowR, fill)
+            fill.shader = halos[i - 1]
+            canvas.save()
+            canvas.translate(cx, cy)
+            canvas.scale(glowR, glowR)
+            canvas.drawCircle(0f, 0f, 1f, fill)
+            canvas.restore()
             fill.shader = null
             starPath(cx, cy, r * (1f + 0.05f * tw), tw * 6f)
             fill.color = RtColors.mix(c, Color.WHITE, 0.12f + 0.12f * (tw + 1f) / 2f)

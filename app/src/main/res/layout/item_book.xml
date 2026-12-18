@@ -30,8 +30,7 @@
                 android:textSize="16sp"
                 android:textStyle="bold"
                 android:textColor="?android:attr/textColorPrimary"
-                android:maxLines="2"
-                android:ellipsize="end" />
+                android:breakStrategy="balanced" />
 
             <TextView
                 android:id="@+id/tvAuthor"

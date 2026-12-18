@@ -36,8 +36,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:ellipsize="end"
-                android:maxLines="3"
+                android:breakStrategy="balanced"
                 android:textColor="#000000"
                 android:textSize="28dp"
                 android:textStyle="bold" />
@@ -47,8 +46,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:maxLines="1"
-                android:ellipsize="end"
+                android:breakStrategy="balanced"
                 android:textColor="#000000"
                 android:textSize="18dp" />
 
