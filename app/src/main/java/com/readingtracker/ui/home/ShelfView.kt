@@ -2,7 +2,6 @@ package com.readingtracker.ui.home
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.AttributeSet
@@ -33,11 +32,17 @@ class ShelfView @JvmOverloads constructor(
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    // Стекло: тёмно-фиолетовый пунктир потолще (на тёмном — светло-лиловый), иначе бледный тонкий
-    private val glass = com.readingtracker.ui.RtTheme.isGlass(context)
     private val ghostPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = if (glass) 1.7f else 1.1f
-        pathEffect = DashPathEffect(if (glass) floatArrayOf(3.2f, 2f) else floatArrayOf(2.6f, 1.9f), 0f)
+        style = Paint.Style.STROKE
+        strokeWidth = 0.95f
+        val tone = col(R.color.rt_ghost)
+        color = if (com.readingtracker.ui.RtTheme.isGlass(context))
+            RtColors.withAlpha(tone, if (RtColors.isNight(context)) 0.52f else 0.39f)
+        else RtColors.withAlpha(tone, 0.84f)
+    }
+    private val ghostBand = Paint(ghostPaint).apply {
+        alpha = (alpha * 0.73f).toInt()
+        strokeWidth = 0.72f
     }
 
     /** ids готовых книг по порядку дочитывания (первая встанет у стенки); ghosts — сколько читается. */
@@ -79,55 +84,57 @@ class ShelfView @JvmOverloads constructor(
     /** У каждой книги свой корешок: толщина, высота, тон и рисунок выводятся из её номера. */
     private fun spineFor(id: Long, small: Boolean): Spine {
         val r = Random(id * 31 + 7)
-        val w = if (small) 7f + r.nextInt(4) else 10f + r.nextInt(4)
-        val h = if (small) 20f + r.nextInt(8) else 38f + r.nextInt(12)
+        val w = if (small) 4.5f + 0.4f * r.nextInt(4) else 7.6f + 0.65f * r.nextInt(4)
+        val h = if (small) 23f + r.nextInt(5) else 40f + r.nextInt(11)
         val tone = when (r.nextInt(5)) { 0, 1 -> R.color.rt_book_d; 2, 3 -> R.color.rt_book_m; else -> R.color.rt_book_l }
         return Spine(w, h, tone, Pat.values()[r.nextInt(Pat.values().size)])
     }
 
     private fun drawSpine(canvas: Canvas, x: Float, base: Float, s: Spine) {
         val y = base - s.h
-        fill.color = col(s.tone)
-        canvas.drawRoundRect(RectF(x, y, x + s.w, base), 1.3f, 1.3f, fill)
-        val bg = col(R.color.rt_tile)
+        val tone = col(s.tone)
+        val ink = col(R.color.rt_ink)
         val k = s.h / 46f
-        fun band(yy: Float, hh: Float) { fill.color = bg; canvas.drawRect(x, yy, x + s.w, yy + hh, fill) }
+        val radius = s.w * 0.16f
+        val bounds = RectF(x, y, x + s.w, base)
+        fill.color = RtColors.mix(tone, col(R.color.rt_tile), 0.12f)
+        canvas.drawRoundRect(bounds, radius, radius, fill)
+        line.color = RtColors.mix(tone, ink, 0.50f)
+        line.strokeWidth = 0.65f * k.coerceAtLeast(0.75f)
+        canvas.drawRoundRect(bounds, radius, radius, line)
+        // Узкие полоски не разрезают корешок на отдельные прямоугольники.
+        val inset = s.w * 0.12f
+        val mark = if (RtColors.luminance(tone) < 0.20) android.graphics.Color.WHITE
+            else android.graphics.Color.BLACK
+        fill.color = RtColors.mix(tone, mark, 0.26f)
+        fun band(fraction: Float, weight: Float = 1f) {
+            val yy = y + s.h * fraction
+            canvas.drawRect(x + inset, yy, x + s.w - inset, yy + weight * k, fill)
+        }
         when (s.pat) {
-            Pat.TWO -> { band(y + 5 * k, 1.8f); band(base - 9 * k, 1.8f) }
-            Pat.MID -> band(y + s.h * 0.42f, 3.6f)
-            Pat.TOP3 -> { band(y + 4 * k, 1.2f); band(y + 7 * k, 1.2f); band(y + 10 * k, 1.2f) }
-            Pat.LABEL -> {
-                band(y + 5 * k, 1.4f)
-                fill.color = bg
-                canvas.drawRoundRect(RectF(x + 2.5f, y + s.h * 0.3f, x + s.w - 2.5f, y + s.h * 0.52f), 1f, 1f, fill)
-            }
-            Pat.CAP -> {
-                fill.color = col(R.color.rt_book_cap)
-                canvas.drawRoundRect(RectF(x, y, x + s.w, y + s.h * 0.16f), 1.3f, 1.3f, fill)
-                band(base - 7 * k, 1.4f)
-            }
-            Pat.BOTTOM2 -> { band(base - 12 * k, 1.4f); band(base - 8 * k, 1.4f) }
+            Pat.TWO -> { band(0.15f); band(0.84f) }
+            Pat.MID -> { band(0.17f, 1.65f); band(0.81f) }
+            Pat.TOP3 -> { band(0.12f); band(0.18f); band(0.85f) }
+            Pat.LABEL -> { band(0.14f); band(0.20f); band(0.78f); band(0.84f) }
+            Pat.CAP -> { band(0.12f, 1.6f); band(0.85f) }
+            Pat.BOTTOM2 -> { band(0.15f); band(0.79f); band(0.85f) }
         }
     }
 
     private fun drawGhost(canvas: Canvas, xr: Float, base: Float, w: Float, h: Float, angle: Float = 12f) {
         canvas.save()
         canvas.rotate(angle, xr, base)
-        ghostPaint.color = col(R.color.rt_ghost)
-        canvas.drawRoundRect(RectF(xr - w + 0.55f, base - h + 0.55f, xr - 0.55f, base - 0.55f), 1.3f, 1.3f, ghostPaint)
-        line.color = col(R.color.rt_ghost_stripe); line.strokeWidth = 1.2f
-        canvas.drawLine(xr - w + 1.2f, base - h + h * 0.12f, xr - 1.2f, base - h + h * 0.12f, line)
-        canvas.drawLine(xr - w + 1.2f, base - h * 0.2f, xr - 1.2f, base - h * 0.2f, line)
+        canvas.drawRoundRect(RectF(xr - w + 0.55f, base - h + 0.55f, xr - 0.55f, base - 0.55f), 1f, 1f, ghostPaint)
+        canvas.drawLine(xr - w + 1.2f, base - h + h * 0.12f, xr - 1.2f, base - h + h * 0.12f, ghostBand)
+        canvas.drawLine(xr - w + 1.2f, base - h * 0.2f, xr - 1.2f, base - h * 0.2f, ghostBand)
         canvas.restore()
     }
 
     /** Призрак, лежащий плашмя: правый край — xr, низ — base. */
     private fun drawLyingGhost(canvas: Canvas, xr: Float, base: Float, len: Float, th: Float) {
-        ghostPaint.color = col(R.color.rt_ghost)
-        canvas.drawRoundRect(RectF(xr - len + 0.55f, base - th + 0.55f, xr - 0.55f, base - 0.55f), 1.3f, 1.3f, ghostPaint)
-        line.color = col(R.color.rt_ghost_stripe); line.strokeWidth = 1.2f
-        canvas.drawLine(xr - len + len * 0.12f, base - th + 1.2f, xr - len + len * 0.12f, base - 1.2f, line)
-        canvas.drawLine(xr - len * 0.2f, base - th + 1.2f, xr - len * 0.2f, base - 1.2f, line)
+        canvas.drawRoundRect(RectF(xr - len + 0.55f, base - th + 0.55f, xr - 0.55f, base - 0.55f), 1f, 1f, ghostPaint)
+        canvas.drawLine(xr - len + len * 0.12f, base - th + 1.2f, xr - len + len * 0.12f, base - 1.2f, ghostBand)
+        canvas.drawLine(xr - len * 0.2f, base - th + 1.2f, xr - len * 0.2f, base - 1.2f, ghostBand)
     }
 
     /** Ставит призраков слева от x (край книг или стенка); возвращает новый левый край. */
