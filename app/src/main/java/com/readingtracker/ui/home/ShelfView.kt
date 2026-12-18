@@ -2,6 +2,8 @@ package com.readingtracker.ui.home
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Path
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.AttributeSet
@@ -78,7 +80,12 @@ class ShelfView @JvmOverloads constructor(
 
     private fun col(id: Int) = RtColors.c(context, id)
 
-    private enum class Pat { TWO, MID, TOP3, LABEL, CAP, BOTTOM2 }
+    private enum class Pat { BANDS, FRAME, SLANT, DIAMOND, LABEL, ENDS }
+    private val motif = Path()
+    private val ornament = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private data class Spine(val w: Float, val h: Float, val tone: Int, val pat: Pat)
 
     /** У каждой книги свой корешок: толщина, высота, тон и рисунок выводятся из её номера. */
@@ -87,10 +94,10 @@ class ShelfView @JvmOverloads constructor(
         val w = if (small) 4.5f + 0.4f * r.nextInt(4) else 7.6f + 0.65f * r.nextInt(4)
         val h = if (small) 23f + r.nextInt(5) else 40f + r.nextInt(11)
         val tone = when (r.nextInt(5)) { 0, 1 -> R.color.rt_book_d; 2, 3 -> R.color.rt_book_m; else -> R.color.rt_book_l }
-        return Spine(w, h, tone, Pat.values()[r.nextInt(Pat.values().size)])
+        return Spine(w, h, tone, Pat.entries[Math.floorMod(id, Pat.entries.size.toLong()).toInt()])
     }
 
-    private fun drawSpine(canvas: Canvas, x: Float, base: Float, s: Spine) {
+    private fun drawSpine(canvas: Canvas, x: Float, base: Float, s: Spine, canvasScale: Float) {
         val y = base - s.h
         val tone = col(s.tone)
         val ink = col(R.color.rt_ink)
@@ -102,22 +109,58 @@ class ShelfView @JvmOverloads constructor(
         line.color = RtColors.mix(tone, ink, 0.50f)
         line.strokeWidth = 0.65f * k.coerceAtLeast(0.75f)
         canvas.drawRoundRect(bounds, radius, radius, line)
-        // Узкие полоски не разрезают корешок на отдельные прямоугольники.
-        val inset = s.w * 0.12f
-        val mark = if (RtColors.luminance(tone) < 0.20) android.graphics.Color.WHITE
-            else android.graphics.Color.BLACK
-        fill.color = RtColors.mix(tone, mark, 0.26f)
+        // Узор задаём в долях высоты и ширины, чтобы сохранить пропорции на двух полках.
+        val cx = x + s.w / 2f
+        val mark = if (RtColors.luminance(tone) < 0.20) Color.WHITE else Color.BLACK
+        fill.color = RtColors.mix(tone, mark, if (mark == Color.WHITE) 0.62f else 0.42f)
+        ornament.color = fill.color
+        ornament.strokeWidth = (0.90f * k).coerceAtLeast(0.65f)
+        val half = s.w * 0.35f
         fun band(fraction: Float, weight: Float = 1f) {
             val yy = y + s.h * fraction
-            canvas.drawRect(x + inset, yy, x + s.w - inset, yy + weight * k, fill)
+            val dh = ornament.strokeWidth * weight / 2f
+            canvas.drawRect(cx - half, yy - dh, cx + half, yy + dh, fill)
+        }
+        fun pair(at: Float) { band(at - 0.033f); band(at + 0.033f) }
+        fun diamond(at: Float) {
+            val cy = y + s.h * at
+            val r = s.w * 0.30f
+            val ry = if (at == 0.5f) r * 1.15f else r * 0.63f
+            motif.rewind()
+            motif.moveTo(cx, cy - ry)
+            motif.lineTo(cx + r, cy)
+            motif.lineTo(cx, cy + ry)
+            motif.lineTo(cx - r, cy)
+            motif.close()
+            canvas.drawPath(motif, fill)
+        }
+        val scaledWidth = s.w * canvasScale
+        if (scaledWidth < 3.5f) {
+            band(0.16f, 1.5f)
+            band(0.84f, 1.5f)
+            return
         }
         when (s.pat) {
-            Pat.TWO -> { band(0.15f); band(0.84f) }
-            Pat.MID -> { band(0.17f, 1.65f); band(0.81f) }
-            Pat.TOP3 -> { band(0.12f); band(0.18f); band(0.85f) }
-            Pat.LABEL -> { band(0.14f); band(0.20f); band(0.78f); band(0.84f) }
-            Pat.CAP -> { band(0.12f, 1.6f); band(0.85f) }
-            Pat.BOTTOM2 -> { band(0.15f); band(0.79f); band(0.85f) }
+            Pat.BANDS -> { pair(0.16f); pair(0.84f) }
+            Pat.DIAMOND -> { band(0.15f); diamond(0.50f); band(0.85f) }
+            Pat.FRAME -> {
+                band(0.13f); band(0.87f)
+                val w = s.w * 0.26f
+                canvas.drawRoundRect(cx - w, y + s.h * 0.24f, cx + w, y + s.h * 0.76f,
+                    w, w, ornament)
+            }
+            Pat.SLANT -> {
+                band(0.16f); band(0.84f)
+                val r = s.w * 0.23f
+                for (i in -1..1) {
+                    val yy = y + s.h * (0.5f + i * 0.14f)
+                    canvas.drawLine(cx - r, yy - r, cx + r, yy + r, ornament)
+                }
+            }
+            Pat.ENDS -> {
+                diamond(0.13f); band(0.24f); band(0.76f); diamond(0.87f)
+            }
+            Pat.LABEL -> { band(0.13f); band(0.26f, 3f); pair(0.83f) }
         }
     }
 
@@ -186,12 +229,12 @@ class ShelfView @JvmOverloads constructor(
     }
 
     /** Ставит ряд книг от стенки влево; возвращает левый край ряда. */
-    private fun row(canvas: Canvas, wall: Float, base: Float, ids: List<Long>, small: Boolean, withGhost: Boolean): Float {
+    private fun row(canvas: Canvas, wall: Float, base: Float, ids: List<Long>, small: Boolean, withGhost: Boolean, canvasScale: Float = 1f): Float {
         var right = wall - 1.3f
         for (id in ids) {
             val s = spineFor(id, small)
             val x = right - s.w
-            drawSpine(canvas, x, base, s)
+            drawSpine(canvas, x, base, s, canvasScale)
             right = x - 1.2f
         }
         var left = right + 1.2f
@@ -254,7 +297,7 @@ class ShelfView @JvmOverloads constructor(
             val fit = 70f / widthNeeded.coerceAtLeast(70f)
             canvas.save()
             canvas.scale(fit, kotlin.math.sqrt(fit), wall, 61f)
-            val bottomLeft = wall + (row(canvas, wall, 61f, bottom, true, false) - wall) * fit
+            val bottomLeft = wall + (row(canvas, wall, 61f, bottom, true, false, fit) - wall) * fit
             canvas.restore()
             line.color = shelfColor; line.strokeWidth = 2.2f; line.strokeCap = Paint.Cap.BUTT
             canvas.drawLine(28f, 30f, 95.3f, 30f, line)
