@@ -42,6 +42,9 @@ interface SessionDao {
     @Query("SELECT * FROM reading_sessions ORDER BY startTime ASC")
     suspend fun getAllSessions(): List<ReadingSession>
 
+    @Query("UPDATE reading_sessions SET bookId = :target WHERE bookId = :source")
+    suspend fun move(source: Long, target: Long)
+
     @Query("DELETE FROM reading_sessions WHERE id = :id")
     suspend fun deleteById(id: Long)
 

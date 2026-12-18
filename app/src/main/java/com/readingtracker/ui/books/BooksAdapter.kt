@@ -20,6 +20,8 @@ class BooksAdapter(
     private val onTimer: (Book) -> Unit
 ) : ListAdapter<Book, BooksAdapter.ViewHolder>(Diff()) {
 
+    var quoted = emptySet<Long>()
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
         ViewHolder(ItemBookBinding.inflate(LayoutInflater.from(parent.context), parent, false))
 
@@ -33,6 +35,8 @@ class BooksAdapter(
             // Свиток с пером — у книги есть мои заметки
             b.notesBadge.visibility = if (book.notes.isNotBlank()) View.VISIBLE else View.GONE
 
+            b.quoteBadge.visibility = if (book.id in quoted) View.VISIBLE else View.GONE
+            b.quoteBadge.setOnClickListener { com.readingtracker.ui.quotes.QuotesActivity.open(it.context, book.id) }
             val status = Book.statusLabel(book.status)
             val rating = book.rating?.let { "  ·  ★ $it/10" } ?: ""
             b.tvStatus.text = status + rating

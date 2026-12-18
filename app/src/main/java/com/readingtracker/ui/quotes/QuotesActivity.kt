@@ -225,6 +225,13 @@ class QuotesActivity : AppCompatActivity() {
             setOnClickListener { edit(q) }
         }
         card.addView(text(q.text, 15f, col(R.color.rt_ink)))
+        card.addView(text("Отправить", 14f, col(R.color.rt_ink2)).apply {
+            setPadding(0,px(8f),0,px(8f))
+            setOnClickListener {
+                startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND)
+                    .setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, q.text),"Отправить цитату"))
+            }
+        })
         val meta = mutableListOf<String>()
         if (q.draft) meta += "● поправить"
         Quote.splitTags(q.tags).takeIf { it.isNotEmpty() }?.let { t -> meta += t.joinToString(" ") { "#$it" } }
@@ -246,7 +253,7 @@ class QuotesActivity : AppCompatActivity() {
         val etTags = EditText(this).apply {
             setText(Quote.splitTags(q.tags).joinToString(" ")); hint = "теги через пробел"; textSize = 14f; isSingleLine = true
         }
-        box.addView(etText); box.addView(etTags)
+        box.addView(etText); box.addView(QuoteTools.marker(etText)); box.addView(etTags)
         AlertDialog.Builder(this)
             .setTitle("цитата")
             .setView(ScrollView(this).apply { addView(box) })
@@ -261,16 +268,18 @@ class QuotesActivity : AppCompatActivity() {
                     .setNegativeButton("Отмена", null).show()
             }
             .setNegativeButton("Отмена", null)
-            .show()
+            .show().also { QuoteTools.adapt(it, etText) }
     }
 
     private fun save(q: Quote) = lifecycleScope.launch {
         withContext(Dispatchers.IO) { AppDatabase.getInstance(this@QuotesActivity).quoteDao().update(q) }
+        com.readingtracker.widget.WidgetUpdater.update(this@QuotesActivity)
         load()
     }
 
     private fun remove(q: Quote) = lifecycleScope.launch {
         withContext(Dispatchers.IO) { AppDatabase.getInstance(this@QuotesActivity).quoteDao().delete(q) }
+        com.readingtracker.widget.WidgetUpdater.update(this@QuotesActivity)
         load()
     }
 

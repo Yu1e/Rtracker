@@ -67,6 +67,17 @@ object QuoteOverlay {
     /** Текст цитаты, когда он не отрезок страницы. */
     private var freeText = ""
     private var strip = false
+    private var previous: Quote? = null
+    fun collectingFor(source: String) = isCollecting && pkg == source
+    fun acceptsTurn(source: String): Boolean {
+        if (!collectingFor(source)) return false
+        val active = ReadingTrackerService.currentBookId
+        if (active != null && active != bookId) return false
+        val screen = com.readingtracker.service.ReaderScreen
+        val expected = books.firstOrNull { it.id == bookId }?.title.orEmpty()
+        return screen.titlePkg != source || screen.title.isNullOrBlank() || expected.isBlank() ||
+            screen.sameTitle(expected,screen.title)
+    }
     private var pagesAdded = 0
 
     private class Pal(val bg: Int, val ink: Int, val ink2: Int, val line: Int, val accent: Int, val onAccent: Int)
@@ -116,7 +127,7 @@ object QuoteOverlay {
             val whole = page.isNotBlank() && text == QuoteText.cleanPage(pageParas, dehyphen)
             val r = if (whole) page.indices else QuoteText.locate(page, text)
             if (r != null) { s = r.first; e = r.last + 1; freeText = "" } else { s = -1; e = -1; freeText = text }
-            strip = false; pagesAdded = 0
+            strip = false; pagesAdded = 0; previous = null
             buildCard(ctx)
         }
     }
@@ -167,6 +178,7 @@ object QuoteOverlay {
             toast(ctx, "Страница не видна трекеру: выдели следующий кусок и скопируй — он допишется")
             return
         }
+        if (atEnd && quoteNow().endsWith(add)) return
         if (s < 0 && freeText.isNotBlank()) sync(freeText)
         val m = QuoteText.merge(page, add, atEnd)
         if (m.text == page && s == 0 && e == page.length) {
@@ -193,6 +205,7 @@ object QuoteOverlay {
         val d = ctx.resources.displayMetrics.density
         fun px(v: Float) = (v * d).toInt()
         val p = pal(ctx)
+        val auto = QuoteCatcher.names[pkg] == "Свет"
         val bar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -211,13 +224,13 @@ object QuoteOverlay {
             setOnClickListener { onTap() }
         }
         bar.addView(TextView(ctx).apply {
-            text = if (pagesAdded > 0) "длинная · +$pagesAdded" else "длинная"
+            text = if (pagesAdded > 0) "длинная · +$pagesAdded" else if (auto) "листай дальше" else "длинная"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); setTextColor(p.ink2)
             setPadding(0, 0, px(6f), 0)
         })
         val lp = { LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(4f) } }
-        bar.addView(chip("↑ в начало", false) { addPage(ctx, atEnd = false) }, lp())
-        bar.addView(chip("↓ в конец", false) { addPage(ctx, atEnd = true) }, lp())
+        if (!auto) bar.addView(chip("↑ в начало", false) { addPage(ctx, atEnd = false) }, lp())
+        if (!auto) bar.addView(chip("↓ в конец", false) { addPage(ctx, atEnd = true) }, lp())
         bar.addView(chip("готово", true) { strip = false; buildCard(ctx) }, lp())
 
         val params = WindowManager.LayoutParams(
@@ -275,7 +288,7 @@ object QuoteOverlay {
             setPadding(px(10f), px(8f), px(10f), px(8f))
             inputType = if (multi) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 else InputType.TYPE_CLASS_TEXT
-            if (multi) { minLines = 2; maxLines = 14; isVerticalScrollBarEnabled = true; gravity = Gravity.TOP or Gravity.START }
+            if (multi) { minLines = 2; maxLines = Int.MAX_VALUE; isVerticalScrollBarEnabled = true; gravity = Gravity.TOP or Gravity.START }
             else isSingleLine = true
         }
 
@@ -362,9 +375,35 @@ object QuoteOverlay {
             }
         })
         card.addView(links)
+        card.addView(button("Маркировать", false).apply {
+            setOnClickListener { com.readingtracker.ui.quotes.QuoteTools.mark(etText) }
+        })
 
         // Теги
         val etTags = field("теги через пробел", multi = false).apply { setText(tagsText) }
+        bookView.isEnabled = previous == null
+        val join = button(if (previous == null) "Продолжить предыдущую" else "Продолжаешь предыдущую цитату", false)
+        join.isEnabled = previous == null
+        join.setOnClickListener {
+            val id = bookId ?: return@setOnClickListener
+            scope.launch {
+                val last = AppDatabase.getInstance(ctx).quoteDao().forBook(id)
+                    .maxWithOrNull(compareBy<Quote> { it.createdAt }.thenBy { it.id })
+                if (!join.isAttachedToWindow || bookId != id || previous != null) return@launch
+                if (last == null) { toast(ctx,"У этой книги ещё нет цитат"); return@launch }
+                previous = last
+                bookView.isEnabled = false
+                join.isEnabled = false
+                join.text = "Продолжаешь предыдущую цитату"
+                val combined = last.text.trimEnd() + "\n\n" + etText.text.toString().trimStart()
+                etText.setText(combined)
+                etText.setSelection(last.text.trimEnd().length)
+                etTags.setText((Quote.splitTags(last.tags) + Quote.parseTags(etTags.text.toString())).distinct().joinToString(" "))
+                s = -1; e = -1; freeText = combined; page = ""
+                links.getChildAt(0)?.takeIf { links.childCount > 1 }?.visibility = View.GONE
+            }
+        }
+        card.addView(join)
         currentTags = etTags
         card.addView(etTags, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8f) })
         if (recentTags.isNotEmpty()) {
@@ -403,12 +442,22 @@ object QuoteOverlay {
             if (id == null) { toast(ctx, "Выбери книгу"); return }
             if (q.isEmpty()) { toast(ctx, "Цитата пустая"); return }
             val tags = Quote.joinTags(Quote.parseTags(etTags.text.toString()))
-            closeAll()
+            val target = previous
+            save.isEnabled = false
+            later.isEnabled = false
             scope.launch {
-                withContext(Dispatchers.IO) {
-                    AppDatabase.getInstance(ctx).quoteDao().insert(Quote(bookId = id, text = q, tags = tags, draft = draft))
+                val ok = runCatching {
+                    com.readingtracker.ui.quotes.QuoteTools.store(AppDatabase.getInstance(ctx),
+                        Quote(bookId = id, text = q, tags = tags, draft = draft), target)
+                }.getOrDefault(false)
+                if (ok) {
+                    if (save.isAttachedToWindow) closeAll()
+                    com.readingtracker.widget.WidgetUpdater.update(ctx)
+                    toast(ctx, "Цитата сохранена")
+                } else {
+                    save.isEnabled = true; later.isEnabled = true
+                    toast(ctx, "Не удалось сохранить. Проверь выбранную книгу")
                 }
-                toast(ctx, if (draft) "Цитата сохранена, поправить — в «цитатах»" else "Цитата сохранена")
             }
         }
         save.setOnClickListener { store(false) }
@@ -420,8 +469,11 @@ object QuoteOverlay {
         val scroll = ScrollView(ctx).apply { addView(card) }
         val holder = object : LinearLayout(ctx) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val limit = minOf(MeasureSpec.getSize(heightMeasureSpec), (resources.displayMetrics.heightPixels * 0.9f).toInt())
-                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+                val available = MeasureSpec.getSize(heightMeasureSpec)
+                val expand = resources.configuration.fontScale >= 1.2f ||
+                    available < px(560f) || etText.length() > 350 || pagesAdded > 0
+                val limit = if (expand) available else minOf(available, (resources.displayMetrics.heightPixels * 0.9f).toInt())
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, if (expand) MeasureSpec.EXACTLY else MeasureSpec.AT_MOST))
             }
         }.apply {
             orientation = LinearLayout.VERTICAL
@@ -439,7 +491,7 @@ object QuoteOverlay {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = px(8f)
+            y = 0
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
         try {

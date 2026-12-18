@@ -222,7 +222,7 @@ class SettingsFragment : Fragment() {
 
         b.swStatsOnly.setOnCheckedChangeListener(null)
         b.swStatsOnly.isChecked = Prefs.statsOnly(ctx)
-        b.swStatsOnly.setOnCheckedChangeListener { _, on -> Prefs.setStatsOnly(ctx, on); buildLookAndGoals() }
+        b.swStatsOnly.setOnCheckedChangeListener { _, on -> Prefs.setStatsOnly(ctx, on); com.readingtracker.widget.WidgetUpdater.update(ctx); buildLookAndGoals() }
         b.goalBlock.visibility = if (Prefs.statsOnly(ctx)) View.GONE else View.VISIBLE
         chips(b.ringChips, listOf("goal" to "на цели дня", "hour" to "каждый час"), Prefs.ringMode(ctx)) {
             Prefs.setRingMode(ctx, it)

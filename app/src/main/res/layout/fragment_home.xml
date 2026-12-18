@@ -36,10 +36,15 @@
                 android:layout_marginTop="6dp" />
         </LinearLayout>
 
-        <TextView
-            style="@style/RtLabel"
-            android:layout_marginTop="14dp"
-            android:text="сейчас читаю" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:layout_marginTop="4dp">
+            <TextView style="@style/RtLabel" android:layout_width="0dp" android:layout_weight="1"
+                android:text="сейчас читаю" />
+            <TextView android:id="@+id/addBook" android:layout_width="wrap_content"
+                android:layout_height="36dp" android:gravity="center" android:paddingHorizontal="14dp"
+                android:background="?attr/rtReaderBtn" android:text="+ книга" android:focusable="true"
+                android:textColor="?attr/rt_ink" android:textSize="14sp" />
+        </LinearLayout>
 
         <!-- Книга и правая колонка -->
         <LinearLayout

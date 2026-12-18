@@ -105,9 +105,24 @@ object StatsCalc {
         return if (n % 2 == 1) s[n / 2].toDouble() else (s[n / 2 - 1] + s[n / 2]) / 2.0
     }
 
+    fun encodeDays(rows: Map<LocalDate, Long>) =
+        rows.filterValues { it > 0 }.toSortedMap().entries.joinToString("|") { "${it.key}=${it.value}" }
+
     /** Распределяем целые минуты один раз, до фильтрации по периоду. */
     fun manualDays(book: Book, add: (LocalDate, Long) -> Unit) {
         if (book.manualMinutes <= 0) return
+        if (book.allocation.isNotEmpty()) {
+            val rows = runCatching {
+                book.allocation.split('|').associate {
+                    LocalDate.parse(it.substringBefore('=')) to it.substringAfter('=').toLong()
+                }
+            }.getOrNull()
+            if (rows != null && rows.values.all { it > 0 && it <= book.manualMinutes } &&
+                rows.values.sum() == book.manualMinutes) {
+                rows.forEach { (day, minutes) -> add(day, minutes) }
+                return
+            }
+        }
         val first = book.startDate.toDate()
         val last = (book.endDate ?: book.startDate).toDate()
         val days = (last.toEpochDay() - first.toEpochDay() + 1).coerceIn(1, 3660)

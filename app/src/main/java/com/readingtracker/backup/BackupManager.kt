@@ -40,6 +40,7 @@ object BackupManager {
                 put("needsStatusCheck", b.needsStatusCheck)
                 put("lastNotifiedAt", b.lastNotifiedAt ?: JSONObject.NULL)
                 put("manualMinutes", b.manualMinutes)
+                put("allocation", b.allocation)
                 put("pagesRead", b.pagesRead); put("pagesTotal", b.pagesTotal)
                 put("genres", b.genres)
                 put("url", b.url)
@@ -69,7 +70,7 @@ object BackupManager {
         }
         return JSONObject().apply {
             put("format", "rtracker")
-            put("version", 4)
+            put("version", 5)
             put("quotes", quotes)
             put("readings", readings)
             put("created", System.currentTimeMillis())
@@ -107,6 +108,7 @@ object BackupManager {
                 needsStatusCheck = o.optBoolean("needsStatusCheck"),
                 lastNotifiedAt = o.optLongOrNull("lastNotifiedAt"),
                 manualMinutes = o.optLong("manualMinutes"),
+                allocation = o.optString("allocation"),
                 pagesRead = o.optInt("pagesRead"),
                 pagesTotal = o.optInt("pagesTotal"),
                 genres = o.optString("genres"),

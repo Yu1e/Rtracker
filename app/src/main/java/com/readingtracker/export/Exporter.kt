@@ -39,7 +39,9 @@ data class ExportJob(
     val csv: Boolean = false,
     // Карточки книг
     val singleFile: Boolean = true,
-    val fields: Set<BookField> = emptySet()
+    val fields: Set<BookField> = emptySet(),
+    val mixed: Boolean = false,
+    val share: Boolean = false
 )
 
 class OutFile(val name: String, val text: String)
@@ -62,6 +64,7 @@ object Exporter {
     fun parseTags(s: String): List<String> =
         s.split(Regex("[,;\\s]+")).map { it.trim().trimStart('#') }.filter { it.isNotEmpty() }.distinct()
 
+    @Synchronized
     fun build(job: ExportJob, allBooks: List<Book>, allSessions: List<ReadingSession>,
               readings: List<Reading> = emptyList(), quotes: List<Quote> = emptyList()): List<OutFile> {
         quotesOf = quotes.groupBy { it.bookId }.mapValues { (_, l) -> l.sortedBy { it.createdAt } }
@@ -75,7 +78,7 @@ object Exporter {
             id to Readings.parts(bk, rs, allSessions)
         }.toMap()
         return if (job.books) bookFiles(job, books)
-        else statsFiles(job, books, sessions, Readings.expand(books, sessions, readings))
+        else statsFiles(job, books, sessions, books)
     }
 
     /** Цитаты по книгам (старые сверху). */
@@ -204,13 +207,23 @@ object Exporter {
             for (b in sorted) {
                 var name = oneLine(b.title).ifBlank { oneLine(b.author).ifBlank { "Без названия" } }
                 val qs = quotesOf[b.id]
+                if (job.mixed && ((withQuotes && !qs.isNullOrEmpty()) ||
+                        (BookField.NOTES in job.fields && b.notes.isNotBlank()))) {
+                    val file = uniqueName(fileBase(b),used)
+                    val content = bookFiles(job.copy(singleFile = false, mixed = false), listOf(b)).single().text
+                    quoteFiles += OutFile("$file.md", content)
+                    body.append("- [[").append(file)
+                    if (file != name) body.append('|').append(name)
+                    body.append("]]\n\n")
+                    continue
+                }
                 if (withQuotes && !qs.isNullOrEmpty()) {
                     val file = uniqueName(fileBase(b), used)
                     quoteFiles += OutFile("$file.md", withTags(quotesText(qs), job))
                     name = if (file == name) "[[$file]]" else "[[$file|$name]]"
                 }
                 val parts = fields(b, job.fields, withTitle = false).toMutableList()
-                if (BookField.NOTES in job.fields) parts += "(Заметки:: ${oneLine(b.notes)})"
+                if (BookField.NOTES in job.fields && b.notes.isNotBlank()) parts += "(Заметки:: ${oneLine(b.notes)})"
                 body.append("- ").append(name)
                 if (parts.isNotEmpty()) body.append(' ').append(parts.joinToString(" "))
                 body.append("\n\n")
@@ -221,7 +234,7 @@ object Exporter {
         return sorted.map { b ->
             val body = StringBuilder()
             fields(b, job.fields, withTitle = true).forEach { body.append(it).append('\n') }
-            if (BookField.NOTES in job.fields) {
+            if (BookField.NOTES in job.fields && b.notes.isNotBlank()) {
                 body.append("\n##### Заметки\n")
                 if (b.notes.isNotBlank()) body.append(b.notes.trim()).append('\n')
             }

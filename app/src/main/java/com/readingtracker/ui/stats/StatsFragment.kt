@@ -85,6 +85,7 @@ class StatsFragment : Fragment() {
 
     private var books: List<Book> = emptyList()
     private var sessions: List<ReadingSession> = emptyList()
+    private var quotes = emptyList<com.readingtracker.data.Quote>()
     private var readings: List<com.readingtracker.data.Reading> = emptyList()
     /** Пятая галочка: карточка «перечитывания». По умолчанию снята. */
     private var showRereads = false
@@ -139,6 +140,7 @@ class StatsFragment : Fragment() {
             books = db.bookDao().getAllBooksSync()
             sessions = db.sessionDao().getAllSessions()
             readings = db.readingDao().getAll()
+            quotes = db.quoteDao().getAll()
             renderAll()
         }
     }
@@ -147,19 +149,18 @@ class StatsFragment : Fragment() {
 
     private fun renderAll() {
         renderJob?.cancel()
-        val all = books; val ses = sessions; val rds = readings
+        val all = books; val ses = sessions
         // «читаю» включает и перечитывание
         val sel = selected.toSet().let { if (Book.STATUS_READING in it) it + Book.STATUS_REREADING else it }
         val showAll = selected.size == STATUSES.size
         renderJob = viewLifecycleOwner.lifecycleScope.launch {
             val (full, filtered) = withContext(Dispatchers.Default) {
-                // Перечитанная книга считается по прочтениям — полноценно, каждое прочтение
-                val expanded = com.readingtracker.data.Readings.expand(all, ses, rds)
-                val f = StatsCalc.compute(expanded, ses)
+                val f = StatsCalc.compute(all, ses)
                 if (showAll) f to f
                 else {
-                    val fb = expanded.filter { it.status in sel }
-                    f to StatsCalc.compute(fb, com.readingtracker.data.Readings.sessionsWithStatus(all, ses, rds, sel))
+                    val fb = all.filter { it.status in sel }
+                    val ids = fb.mapTo(hashSetOf()) { it.id }
+                    f to StatsCalc.compute(fb, ses.filter { it.bookId in ids })
                 }
             }
             if (_b == null) return@launch
@@ -364,7 +365,10 @@ class StatsFragment : Fragment() {
 
         // Книги
         card(SEC_BOOKS, "книги", note)
-        if (Book.STATUS_FINISHED in selected) kv("дочитано всего", "${s.finishedTotal}")
+        if (Book.STATUS_FINISHED in selected) {
+            val since = books.minOfOrNull { it.startDate }?.let { java.text.SimpleDateFormat("d MMMM yyyy",Locale("ru")).format(java.util.Date(it)) }
+            kv(if (since == null) "дочитано всего" else "прочитано изданий с $since", "${s.finishedTotal}")
+        }
         if (Book.STATUS_READING in selected) kv("читаю сейчас", "${s.readingTotal}")
         if (Book.STATUS_PAUSED in selected) kv("отложено", "${s.pausedTotal}")
         if (Book.STATUS_ABANDONED in selected) kv("брошено", "${s.abandonedTotal}")
@@ -404,11 +408,32 @@ class StatsFragment : Fragment() {
         kv("дней на книгу, медиана (этот месяц)", s.medianDaysMonth?.let { fmtDays(it) } ?: "—")
         kv("дней на книгу, среднее (этот месяц)", s.meanDaysMonth?.let { fmtDays(it) } ?: "—")
 
+        val selectedQuotes = quotes.filter { it.bookId in s.booksById }
+        val rank = selectedQuotes.groupingBy { it.bookId }.eachCount().entries.sortedByDescending { it.value }
+        fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
         if (!statsOnly) {
             card(SEC_RECORDS, "рекорды", note)
             s.fastestByDays?.let { (bk, d) -> bookLine("быстрее всего", bk, "дней: $d") }
             s.slowestByDays?.let { (bk, d) -> bookLine("дольше всего", bk, "дней: $d") }
-            s.mostTime?.let { bookLine("больше всего времени", it, formatMinutes(it.totalMinutes)) }
+            s.mostTime?.let { bookLine("самая долгая книга", it, formatMinutes(it.totalMinutes)) }
+            val fmt = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy",Locale("ru"))
+            s.dayMinutes.maxByOrNull { it.value }?.takeIf { it.value > 0 }?.let {
+                kv("самый насыщенный день · ${it.key.format(fmt)}",formatMinutes(it.value))
+            }
+            val finished = s.booksById.values.filter { it.status == Book.STATUS_FINISHED }
+            finished.mapNotNull { it.endDate?.let { t -> day(t).withDayOfMonth(1) } }
+                .groupingBy { it }.eachCount().maxByOrNull { it.value }?.let {
+                    kv("самый книжный месяц · ${MONTHS_NOM[it.key.monthValue - 1]} ${it.key.year}", "книг: ${it.value}")
+                }
+            rank.firstOrNull()?.let { bookLine("самая цитируемая",s.booksById.getValue(it.key),"цитат: ${it.value}") }
+            kv("самая длинная серия", "дней: ${s.bestStreak}")
+            val grouped = sessions.groupBy { it.bookId }
+            finished.mapNotNull { book ->
+                val gap = com.readingtracker.rewards.Achievements.longestPause(book,grouped[book.id].orEmpty())
+                if (gap > 0) book to gap else null
+            }.maxByOrNull { it.second }?.let { (book,gap) ->
+                bookLine("возвращение к книге",book,"после паузы, дней: $gap")
+            }
             s.leastTime?.let { bookLine("меньше всего времени", it, formatMinutes(it.totalMinutes)) }
             if (s.fastestByDays == null) small("Появятся после первой дочитанной книги.")
         }
@@ -425,6 +450,15 @@ class StatsFragment : Fragment() {
         if (s.genres.isEmpty()) small("Жанры ставятся в карточке книги, у книги их может быть несколько.")
         s.genres.forEach { (g, n, m) -> kv(g, "книг: $n · ${formatMinutes(m)}") }
         if (s.genres.isNotEmpty() && s.noGenre > 0) kv("жанр не указан", "книг: ${s.noGenre}")
+
+        card("quotes", "цитаты", note)
+        val dates = selectedQuotes.map { day(it.createdAt) }
+        kv("сегодня",dates.count { it == s.today }.toString())
+        kv("в этом месяце",dates.count { it.withDayOfMonth(1) == s.today.withDayOfMonth(1) }.toString())
+        kv("в этом году",dates.count { it.year == s.today.year }.toString())
+        kv("всего",dates.size.toString())
+        kv("книг с выписками",rank.size.toString())
+        rank.forEachIndexed { i, row -> bookLine("${i+1}.",s.booksById.getValue(row.key),"${row.value}") }
 
         card(SEC_RATINGS, "оценки", note)
         if (s.avgRating == null) small("Оценки ставятся в карточке книги, в любой момент.")
@@ -596,10 +630,47 @@ class StatsFragment : Fragment() {
 
     private fun openExport() {
         ExportSheet(this, books, sessions) { job ->
+            if (job.share) {
+                shareExport(job)
+                return@ExportSheet
+            }
             pendingJob = job
             try { pickFolder.launch(Prefs.exportFolder(requireContext())) }
             catch (e: Exception) { toast("Не открылось окно выбора папки: ${e.message}") }
         }.show()
+    }
+
+    private fun shareExport(job: ExportJob) {
+        val ctx = requireContext()
+        viewLifecycleOwner.lifecycleScope.launch {
+            runCatching {
+                val streams = withContext(Dispatchers.IO) {
+                    val quotes = com.readingtracker.data.AppDatabase.getInstance(ctx).quoteDao().getAll()
+                    val files = Exporter.build(job,books,sessions,readings,quotes)
+                    val dir = java.io.File(ctx.cacheDir,"share-" + java.util.UUID.randomUUID())
+                    check(dir.mkdirs())
+                    files.mapTo(arrayListOf()) { f ->
+                        val file = java.io.File(dir,f.name)
+                        check(file.canonicalFile.parentFile == dir.canonicalFile)
+                        file.writeText(f.text)
+                        androidx.core.content.FileProvider.getUriForFile(ctx,ctx.packageName + ".files",file)
+                    }
+                }
+                if (streams.isEmpty()) { toast("Нет данных для отправки"); return@launch }
+                val intent = android.content.Intent().apply {
+                    type = "text/*"
+                    if (streams.size == 1) {
+                        action = android.content.Intent.ACTION_SEND
+                        putExtra(android.content.Intent.EXTRA_STREAM,streams.first())
+                    } else {
+                        action = android.content.Intent.ACTION_SEND_MULTIPLE
+                        putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM,streams)
+                    }
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(android.content.Intent.createChooser(intent,"Отправить"))
+            }.onFailure { toast("Не удалось отправить: ${it.message}") }
+        }
     }
 
     private fun writeExport(folder: Uri, job: ExportJob) {
@@ -651,7 +722,7 @@ private val MONTHS_NOM = arrayOf(
 /** Короткие названия разделов для полосы в шапке. */
 private val NAV_TITLES = mapOf(
     StatsFragment.SEC_SUMMARY to "сводка",
-    StatsFragment.SEC_CALENDAR to "календарь",
+    StatsFragment.SEC_CALENDAR to "минуты в календаре",
     StatsFragment.SEC_DAYS to "по дням",
     StatsFragment.SEC_MONTH to "месяц",
     StatsFragment.SEC_MONTHS to "по месяцам",
@@ -664,6 +735,7 @@ private val NAV_TITLES = mapOf(
     StatsFragment.SEC_RECORDS to "рекорды",
     StatsFragment.SEC_AUTHORS to "авторы",
     StatsFragment.SEC_GENRES to "жанры",
+    "quotes" to "цитаты",
     StatsFragment.SEC_RATINGS to "оценки",
     StatsFragment.SEC_APPS to "читалки"
 )

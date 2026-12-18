@@ -73,6 +73,7 @@ object Constants {
             "Свет" to pkgFor("Свет", "ru.rsl.svetApp"),
             "Бумажная книга" to com.readingtracker.data.Book.PKG_PAPER,
             "В интернете" to com.readingtracker.data.Book.PKG_ONLINE,
+            "Аудиокнига" to "audio",
             "Другое" to com.readingtracker.data.Book.PKG_OTHER
         )
     }

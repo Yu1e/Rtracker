@@ -21,7 +21,18 @@ object Readings {
             val lo = if (i == 0) Long.MIN_VALUE else r.startDate
             val hi = rs.getOrNull(i + 1)?.startDate ?: Long.MAX_VALUE
             val m = own.filter { it.startTime >= lo && it.startTime < hi }.sumOf { sessionMinutes(it, now) } +
-                if (i == 0) book.manualMinutes else 0L
+                when {
+                    book.allocation.isEmpty() -> if (i == 0) book.manualMinutes else 0L
+                    else -> {
+                        val zone = java.time.ZoneId.systemDefault()
+                        fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+                        var manual = 0L
+                        com.readingtracker.stats.StatsCalc.manualDays(book) { date, minutes ->
+                            if (date >= day(lo) && date < day(hi)) manual += minutes
+                        }
+                        manual
+                    }
+                }
             // У старых карточек последнее прочтение могло остаться с прежним статусом.
             val current = if (i == rs.lastIndex) r.copy(status = book.status, endDate = book.endDate) else r
             Part(current, m)

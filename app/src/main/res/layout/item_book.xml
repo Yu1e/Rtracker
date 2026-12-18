@@ -92,12 +92,12 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Меню" />
 
-            <com.readingtracker.ui.books.NotesBadgeView
-                android:id="@+id/notesBadge"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
-                android:layout_marginTop="4dp"
-                android:visibility="gone" />
+            <ImageView android:id="@+id/notesBadge" android:layout_width="28dp"
+                android:layout_height="28dp" android:layout_marginTop="4dp" android:visibility="gone"
+                android:contentDescription="Примечания" android:src="@drawable/rt_notes" />
+            <ImageView android:id="@+id/quoteBadge" android:layout_width="28dp"
+                android:layout_height="28dp" android:layout_marginTop="4dp" android:visibility="gone"
+                android:contentDescription="Цитаты" android:src="@drawable/rt_quote" />
         </LinearLayout>
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

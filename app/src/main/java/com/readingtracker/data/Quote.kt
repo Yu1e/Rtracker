@@ -35,6 +35,9 @@ data class Quote(
 
 @Dao
 interface QuoteDao {
+    @Query("SELECT text FROM quotes WHERE trim(text) != '' ORDER BY random() LIMIT 1")
+    suspend fun randomText(): String?
+
     @Query("SELECT * FROM quotes ORDER BY createdAt DESC")
     suspend fun getAll(): List<Quote>
 
@@ -61,6 +64,12 @@ interface QuoteDao {
 
     @Delete
     suspend fun delete(q: Quote)
+
+    @Query("SELECT bookId FROM quotes")
+    fun observeBookIds(): androidx.lifecycle.LiveData<List<Long>>
+
+    @Query("UPDATE quotes SET bookId = :target WHERE bookId = :source")
+    suspend fun move(source: Long, target: Long)
 
     @Query("DELETE FROM quotes WHERE bookId = :bookId")
     suspend fun deleteForBook(bookId: Long)

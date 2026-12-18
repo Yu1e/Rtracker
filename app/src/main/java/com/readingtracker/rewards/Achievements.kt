@@ -39,10 +39,20 @@ object Achievements {
 
     private fun Long.toDate(): LocalDate = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
 
+    /** Полные дни без чтения между двумя датами, когда книгу действительно читали. */
+    fun longestPause(b: Book, sessions: List<ReadingSession>): Long {
+        val days = sortedSetOf<LocalDate>()
+        StatsCalc.manualDays(b) { day, _ -> days += day }
+        sessions.forEach { s ->
+            days += s.startTime.toDate()
+            s.endTime?.let { days += it.toDate() }
+        }
+        return days.zipWithNext { a,z -> z.toEpochDay() - a.toEpochDay() - 1 }.maxOrNull() ?: 0L
+    }
+
     /** Все поводы, которые сейчас выполнены; отпразднованные отсеиваются в [pending]. */
     private fun current(c: Context, books: List<Book>, sessions: List<ReadingSession>, readings: List<Reading>): List<Achievement> {
-        // Перечитанная книга считается по прочтениям
-        val byReading = Readings.expand(books, sessions, readings)
+        val byReading = books
         val st = StatsCalc.compute(byReading, sessions)
         val out = mutableListOf<Achievement>()
 
@@ -62,6 +72,17 @@ object Achievements {
             }
         }
         val finishedList = byReading.filter { it.status == Book.STATUS_FINISHED && it.endDate != null }
+        val grouped = sessions.groupBy { it.bookId }
+        finishedList.maxByOrNull { it.totalMinutes }?.takeIf { it.totalMinutes > 0 }?.let {
+            out += Achievement("longest_${it.id}",Effect.STARS,"самая долгая книга",it.title,com.readingtracker.ui.book.formatMinutes(it.totalMinutes),it.id)
+        }
+        finishedList.map { it to longestPause(it,grouped[it.id].orEmpty()) }
+            .maxByOrNull { it.second }?.takeIf { it.second > 0 }?.let { (b,gap) ->
+                out += Achievement("return_${b.id}_$gap",Effect.RIBBONS,"возвращение к книге",b.title,"пауза, дней: $gap",b.id)
+            }
+        st.dayMinutes.maxByOrNull { it.value }?.takeIf { it.value > 0 }?.let {
+            out += Achievement("daily_${it.key}",Effect.SPARKLES,"самый насыщенный день",com.readingtracker.ui.book.formatMinutes(it.value))
+        }
         val finished = finishedList.size
         monthly(finishedList, st.today).let { out += it }
         BOOKS.filter { finished >= it }.forEach { out += Achievement("books_$it", Effect.FIREWORK, "книг дочитано", "$it") }
@@ -147,17 +168,22 @@ object Achievements {
      * Новые поводы, самые важные первыми, не больше двух за раз. Остальные новые отмечаются,
      * чтобы не копились. В первый запуск всё уже выполненное считается отпразднованным.
      */
-    fun pending(c: Context, books: List<Book>, sessions: List<ReadingSession>, readings: List<Reading> = emptyList()): List<Achievement> {
+    fun pending(c: Context, books: List<Book>, sessions: List<ReadingSession>, readings: List<Reading> = emptyList(), quoteIds: List<Long> = emptyList()): List<Achievement> {
         val p = prefs(c)
         val seen = p.getStringSet("seen", emptySet())!!.toMutableSet()
-        val now = current(c, books, sessions, readings)
+        val now = current(c, books, sessions, readings).toMutableList()
+        quoteIds.groupingBy { it }.eachCount().maxByOrNull { it.value }?.let { (id,count) ->
+            books.find { it.id == id }?.let {
+                now += Achievement("quoted_$id",Effect.STARS,"самая цитируемая книга",it.title,"цитат: $count",id)
+            }
+        }
         val fresh = now.filter { it.key !in seen }
         if (fresh.isEmpty()) return emptyList()
         val first = !p.getBoolean("init", false)
         seen += fresh.map { it.key }
         p.edit().putStringSet("seen", seen).putBoolean("init", true).apply()
         if (first || !Prefs.effects(c)) return emptyList()
-        val order = listOf("book_", "month_", "record_", "books_", "streak_", "hours_", "days_", "goal_")
+        val order = listOf("book_", "month_", "record_", "books_", "streak_", "hours_", "days_", "goal_", "longest_", "return_", "daily_", "quoted_")
         // Из нескольких круглых чисел одного рода показывается самое большое;
         // из наград за месяц — самая крупная (рекорд, потом «больше среднего», потом «больше прошлого месяца»)
         val best = fresh.groupBy { it.key.substringBefore('_') }

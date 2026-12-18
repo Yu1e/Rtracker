@@ -8,7 +8,11 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.ArrayAdapter
-import android.widget.Toast
+import android.widget.*
+import com.readingtracker.data.BookMerge
+import com.readingtracker.stats.StatsCalc
+import java.time.LocalDate
+import androidx.core.widget.doAfterTextChanged
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -47,6 +51,140 @@ class BookActivity : AppCompatActivity() {
     private var startDate = System.currentTimeMillis()
     private var endDate: Long? = null
     private lateinit var sources: List<Pair<String, String>>
+    private var allocation = ""
+    private var allocatedTotal = 0L
+    private val custom by lazy { getSharedPreferences("sources", MODE_PRIVATE) }
+
+    private fun listSources(selected: Pair<String, String>?) {
+        val names = custom.getStringSet("names", emptySet()).orEmpty().toMutableSet()
+        if (selected?.second == "custom") names.add(selected.first)
+        sources = Constants.sourceOptions(this) + names.sorted().map { it to "custom" }
+        b.spSource.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, sources.map { it.first })
+        if (selected != null) b.spSource.setSelection(sources.indexOf(selected).coerceAtLeast(0))
+    }
+
+    private fun ownSource() {
+        val old = sources.getOrNull(b.spSource.selectedItemPosition)?.takeIf { it.second == "custom" }?.first
+        val field = EditText(this).apply { hint = "Название устройства или источника"; setSingleLine(); setText(old) }
+        val dialog = AlertDialog.Builder(this).setTitle("Свой источник").setView(field)
+            .setPositiveButton("Добавить", null).setNegativeButton("Отмена", null)
+        if (old != null) dialog.setNeutralButton("Переименовать", null)
+        val d = dialog.show()
+        fun store(rename: Boolean) {
+            val name = field.text.toString().trim()
+            if (name.isBlank() || sources.any { it.first.equals(name, true) && it.first != old }) {
+                field.error = "Нужно уникальное название"; return
+            }
+            val names = custom.getStringSet("names", emptySet()).orEmpty().toMutableSet()
+            if (rename && old != null) names.remove(old)
+            names.add(name)
+            custom.edit().putStringSet("names", names).apply()
+            listSources(name to "custom")
+            d.dismiss()
+        }
+        d.getButton(-1).setOnClickListener { store(false) }
+        if (old != null) d.getButton(-3).setOnClickListener { store(true) }
+    }
+
+    private fun editDays() {
+        fun date(t: Long) = java.time.Instant.ofEpochMilli(t).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        val total = manualFromFields()
+        val temp = Book(title="",author="",appName="",appPackage="",startDate=startDate,endDate=endDate,
+            manualMinutes=total,allocation=allocation.takeIf { total == allocatedTotal }.orEmpty())
+        val days = sortedMapOf<LocalDate,Long>()
+        StatsCalc.manualDays(temp) { day, m -> days[day] = m }
+        val start = date(startDate)
+        val end = date(endDate ?: System.currentTimeMillis())
+        val count = (end.toEpochDay() - start.toEpochDay() + 1).coerceIn(1,3660)
+        for (i in 0 until count) days.putIfAbsent(start.plusDays(i), 0L)
+        val dates = days.keys.toList()
+        val list = ListView(this).apply { setItemsCanFocus(true) }
+        list.adapter = object : BaseAdapter() {
+            override fun getCount() = dates.size
+            override fun getItem(i: Int) = dates[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, v: View?, parent: android.view.ViewGroup): View {
+                val day = dates[i]
+                val row = LinearLayout(this@BookActivity).apply { setPadding(36,4,36,4); gravity = android.view.Gravity.CENTER_VERTICAL }
+                row.addView(TextView(row.context).apply { text = day.format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy")) },
+                    LinearLayout.LayoutParams(0,-2,1f))
+                row.addView(EditText(row.context).apply {
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                    filters = arrayOf(android.text.InputFilter.LengthFilter(7))
+                    setText(days.getValue(day).toString())
+                    setSelectAllOnFocus(true)
+                    doAfterTextChanged { days[day] = it.toString().toLongOrNull() ?: 0L }
+                },LinearLayout.LayoutParams(0,-2,1f))
+                return row
+            }
+        }
+        AlertDialog.Builder(this).setTitle("Минуты по дням").setView(list)
+            .setPositiveButton("Применить") { _, _ ->
+                allocation = StatsCalc.encodeDays(days)
+                allocatedTotal = days.values.sum()
+                b.etManualHours.setText((allocatedTotal / 60).toString())
+                b.etManualMinutes.setText((allocatedTotal % 60).toString())
+            }.setNeutralButton("Поровну") { _, _ -> allocation = "" }
+            .setNegativeButton("Отмена",null).show()
+    }
+
+    private fun selectMerge(a: Book) = lifecycleScope.launch {
+        val candidates = db.bookDao().getAllBooksSync().filter { it.id != a.id }
+            .sortedByDescending { BookMerge.similar(a,it) }
+        if (candidates.isEmpty()) {
+            Toast.makeText(this@BookActivity,"Других карточек нет",Toast.LENGTH_SHORT).show()
+            return@launch
+        }
+        AlertDialog.Builder(this@BookActivity).setTitle("С какой книгой объединить?")
+            .setItems(candidates.map { Book.displayName(it) + "\n" + it.appName + " · " + fmt.format(Date(it.startDate)) }.toTypedArray()) { _, i ->
+                confirmMerge(a, candidates[i])
+            }.show()
+    }
+
+    private fun confirmMerge(a: Book, other: Book) {
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,8,32,8) }
+        fun pick(label: String, x: String, y: String): () -> Boolean {
+            if (x == y) return { false }
+            panel.addView(TextView(this).apply { text = label })
+            val spinner = Spinner(this).apply {
+                adapter = ArrayAdapter(this@BookActivity, android.R.layout.simple_spinner_dropdown_item,
+                    listOf(x,y).map { it.ifBlank { "—" } })
+                if (x.isBlank()) setSelection(1)
+            }
+            panel.addView(spinner)
+            return { spinner.selectedItemPosition == 1 }
+        }
+        val title = pick("Название",a.title,other.title)
+        val author = pick("Автор",a.author,other.author)
+        val source = pick("Источник",a.appName,other.appName)
+        val url = pick("Адрес",a.url,other.url)
+        val rating = pick("Оценка",a.rating?.toString().orEmpty(),other.rating?.toString().orEmpty())
+        val pages = pick("Страницы","${a.pagesRead}/${a.pagesTotal}","${other.pagesRead}/${other.pagesTotal}")
+        panel.addView(TextView(this).apply {
+            text = "Останется одна карточка. История, жанры, цитаты и заметки сохранятся. Время сложится (${formatMinutes(a.totalMinutes + other.totalMinutes)}). Статус — по последнему прочтению. Несохранённые правки формы пропадут."
+        })
+        AlertDialog.Builder(this).setTitle("Объединить сохранённые карточки?")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Отмена",null).setPositiveButton("Объединить") { _, _ ->
+                val selected = a.copy(title=if(title()) other.title else a.title,
+                    author=if(author()) other.author else a.author,
+                    rating=if(rating()) other.rating else a.rating,
+                    url=if(url()) other.url else a.url,
+                    appName=if(source()) other.appName else a.appName, appPackage=if(source()) other.appPackage else a.appPackage,
+                    pagesRead=if(pages()) other.pagesRead else a.pagesRead, pagesTotal=if(pages()) other.pagesTotal else a.pagesTotal)
+                lifecycleScope.launch {
+                    if (listOf(a,other).any { ManualTimer.isRunningFor(it.id) || com.readingtracker.service.ReadingTrackerService.currentBookId == it.id } || !BookMerge.combine(db,a,other,selected)) {
+                        Toast.makeText(this@BookActivity,"Останови таймер и открой карточку заново",Toast.LENGTH_LONG).show()
+                    } else {
+                        androidx.core.app.NotificationManagerCompat.from(this@BookActivity).cancel(BookActions.notificationId(other.id))
+                        WidgetUpdater.update(this@BookActivity)
+                        finish()
+                        open(this@BookActivity,a.id)
+                    }
+                }
+            }.show()
+    }
+
     private var status = Book.STATUS_READING
     private var genres = mutableListOf<String>()
     private val tiles by lazy {
@@ -61,11 +199,9 @@ class BookActivity : AppCompatActivity() {
         b = ActivityBookBinding.inflate(layoutInflater)
         setContentView(b.root)
 
-        sources = Constants.sourceOptions(this)
-        b.spSource.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
-            sources.map { it.first })
-
-        // Адрес — только у книги «В интернете»
+        listSources(null)
+        b.ownSource.setOnClickListener { ownSource() }
+        b.days.setOnClickListener { editDays() }
         b.spSource.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
                 b.urlBlock.visibility = if (sources.getOrNull(pos)?.second == Book.PKG_ONLINE) View.VISIBLE else View.GONE
@@ -132,10 +268,15 @@ class BookActivity : AppCompatActivity() {
             val bk = db.bookDao().getBookById(id)
             if (bk == null) { finish(); return@launch }
             book = bk
+            allocation = bk.allocation
+            allocatedTotal = bk.manualMinutes
+            b.mergeBooks.visibility = View.VISIBLE
+            b.mergeBooks.setOnClickListener { book?.let { selectMerge(it) } }
+            if (bk.appPackage == "custom") listSources(bk.appName to bk.appPackage)
             b.tvHeader.visibility = View.GONE
             b.etTitle.setText(bk.title)
             b.etAuthor.setText(bk.author, false)
-            val idx = sources.indexOfFirst { it.second == bk.appPackage }
+            val idx = sources.indexOfFirst { it.second == bk.appPackage && (it.second != "custom" || it.first == bk.appName) }
                 .takeIf { it >= 0 } ?: sources.indexOfFirst { it.first == bk.appName }
             if (idx >= 0) b.spSource.setSelection(idx)
             startDate = bk.startDate
@@ -225,7 +366,7 @@ class BookActivity : AppCompatActivity() {
     private suspend fun showBookStats(bk: Book) {
         val sessions = db.sessionDao().getSessionsForBook(bk.id)
         // Книга внесена руками (нет записанных подходов) или время уже добавлялось вручную
-        if (sessions.isEmpty() || bk.manualMinutes > 0) showManual(bk.manualMinutes)
+        showManual(bk.manualMinutes)
         val parts = com.readingtracker.data.Readings.expand(listOf(bk), sessions, db.readingDao().forBook(bk.id))
         val readingDays = com.readingtracker.stats.StatsCalc.compute(parts, sessions).dayMinutes.count { it.value > 0 }
         val text = buildString {
@@ -253,9 +394,17 @@ class BookActivity : AppCompatActivity() {
     private fun pickGenres() {
         val all = Book.GENRES
         val checked = BooleanArray(all.size) { all[it] in genres }
+        val grid = android.widget.GridLayout(this).apply { columnCount = 2 }
+        all.forEachIndexed { i, name ->
+            grid.addView(CheckBox(this).apply {
+                text = name
+                isChecked = checked[i]
+                setOnCheckedChangeListener { _, on -> checked[i] = on }
+            }, GridLayout.LayoutParams().apply { width = 0; columnSpec = GridLayout.spec(GridLayout.UNDEFINED,1f) })
+        }
         AlertDialog.Builder(this)
             .setTitle("Жанр")
-            .setMultiChoiceItems(all.toTypedArray(), checked) { _, which, on -> checked[which] = on }
+            .setView(ScrollView(this).apply { addView(grid) })
             .setPositiveButton("Готово") { _, _ ->
                 // Жанры не из списка (если появятся) сохраняются
                 val extra = genres.filter { it !in all }
@@ -343,7 +492,7 @@ class BookActivity : AppCompatActivity() {
         }
     }
 
-    private fun save(read: Boolean = false) {
+    private fun save(read: Boolean = false, distinct: Boolean = false) {
         val title = b.etTitle.text.toString().trim()
         val author = b.etAuthor.text.toString().trim()
         if (title.isEmpty() && author.isEmpty()) {
@@ -357,6 +506,7 @@ class BookActivity : AppCompatActivity() {
 
         val base = (book ?: Book(title = title, author = author,
             appPackage = source.second, appName = source.first)).copy(
+            allocation = allocation.takeIf { allocatedTotal == manualInput }.orEmpty(),
             title = title,
             author = author,
             appPackage = source.second,
@@ -388,6 +538,8 @@ class BookActivity : AppCompatActivity() {
                 val current = book
                 if (current == null) {
                     if (title.isNotBlank()) duplicate = BookActions.existing(db, title, author)
+                    if (!distinct && duplicate == null && title.isNotBlank())
+                        duplicate = db.bookDao().getAllBooksSync().firstOrNull { BookMerge.similar(updated,it) }
                     if (duplicate != null) return@withTransaction null
                     val id = db.bookDao().insertBook(updated)
                     if (status == Book.STATUS_REREADING) BookActions.markNewAsReread(this@BookActivity, id)
@@ -408,8 +560,10 @@ class BookActivity : AppCompatActivity() {
             if (saved == null) {
                 actionsEnabled(true)
                 val match = duplicate ?: return@launch finish()
+                val exact = BookActions.existing(db,title,author) != null
                 AlertDialog.Builder(this@BookActivity)
-                    .setMessage("Такая книга уже есть. Открыть её карточку? Данные новой формы не сохранятся.")
+                    .setMessage("Возможно, это ${Book.displayName(match)} (${match.appName}). Открыть её карточку? Данные новой формы не сохранятся.")
+                    .apply { if (!exact) setNeutralButton("Другая книга") { _, _ -> save(read,true) } }
                     .setPositiveButton("Открыть") { _, _ -> open(this@BookActivity, match.id); finish() }
                     .setNegativeButton("Вернуться", null).show()
                 return@launch

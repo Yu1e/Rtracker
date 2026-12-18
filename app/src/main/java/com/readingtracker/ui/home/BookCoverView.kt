@@ -19,15 +19,13 @@ import kotlin.random.Random
 
 /**
  * Книги «сейчас читаю» стопкой (до трёх). Сверху — та, что читалась последней:
- * на ней автор, название и манжетка с общим временем и шкалой дней.
+ * на ней автор, название и манжетка со временем, числом дней и процентом.
  * У каждой книги своё цветное ляссе; раскладка стопки и изгибы лент меняются при каждом открытии.
  * Всё рисуется в dp; одна книга — обложка 150×225 в точке (OX, OY).
  */
 class BookCoverView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null
 ) : View(context, attrs) {
-
-    enum class Brick { READ, EMPTY, TODAY_READ, TODAY_EMPTY }
 
     data class Item(
         val id: Long,
@@ -47,7 +45,7 @@ class BookCoverView @JvmOverloads constructor(
     private var items: List<Item> = emptyList()   // сверху стопки — первая
     private var emptyText: String = ""
     private var timeText: String = ""
-    private var bricks: List<Brick> = emptyList()
+    private var activeDays = 0
     /** Доля прочитанных страниц (0..1) или null, если страниц трекер не знает. */
     private var progress: Float? = null
     private var shuffleSeed: Long = System.nanoTime()
@@ -62,16 +60,17 @@ class BookCoverView @JvmOverloads constructor(
 
     private fun col(id: Int) = RtColors.c(context, id)
 
-    fun setBooks(items: List<Item>, timeText: String, bricks: List<Brick>, progress: Float? = null) {
+    fun setBooks(items: List<Item>, timeText: String, activeDays: Int, progress: Float? = null) {
         this.items = items.take(3)
         this.timeText = timeText
-        this.bricks = bricks
+        this.activeDays = activeDays
         this.progress = progress?.coerceIn(0f, 1f)
         titleLayout = null
         arrange()
         val top = this.items.firstOrNull()
         contentDescription = buildString {
             if (top != null) append(listOf(top.author, top.title, timeText).filter { it.isNotBlank() }.joinToString(", "))
+            append(", дней чтения: $activeDays")
             this@BookCoverView.progress?.let { append(", прочитано: ${(it * 100).toInt()} %") }
             if (this@BookCoverView.items.size > 1) append(". Ещё читается: ${this@BookCoverView.items.size - 1}")
         }
@@ -82,7 +81,7 @@ class BookCoverView @JvmOverloads constructor(
         items = emptyList()
         emptyText = text
         timeText = ""
-        bricks = emptyList()
+        activeDays = 0
         progress = null
         titleLayout = null
         placed = emptyList()
@@ -289,55 +288,20 @@ class BookCoverView @JvmOverloads constructor(
         canvas.drawRect(left, top + 7.5f, right, top + 8.5f, fill)
         canvas.drawRect(left, bottom - 8.5f, right, bottom - 7.5f, fill)
         timePaint.color = col(R.color.rt_band_text)
-        val timeTop = top + 14.5f
-        canvas.drawText(timeText, left, timeTop - timePaint.ascent() * 0.86f, timePaint)
-        drawProgress(canvas, left + timePaint.measureText(timeText), right, timeTop + 9.5f)
-        drawBricks(canvas, left, right, top + 40.5f)
-    }
-
-    /** Маленькая круговая диаграмма прочитанного справа от времени — если трекер знает страницы. */
-    private fun drawProgress(canvas: Canvas, textEnd: Float, right: Float, cy: Float) {
-        val p = progress ?: return
-        val r = 8.5f
-        val cx = right - r
-        if (textEnd + 6f > cx - r) return
-        stroke.color = col(R.color.rt_band_rule); stroke.strokeWidth = 1.4f
-        canvas.drawCircle(cx, cy, r, stroke)
-        if (p > 0f) {
-            fill.color = col(R.color.rt_band_text)
-            canvas.drawArc(RectF(cx - r + 1.6f, cy - r + 1.6f, cx + r - 1.6f, cy + r - 1.6f), -90f, 360f * p, true, fill)
+        val line = Paint(timePaint).apply { textAlign = Paint.Align.CENTER }
+        fun centered(t: String, y: Float, size: Float) {
+            line.textSize = size
+            line.textSize *= minOf(1f, (right - left) / line.measureText(t).coerceAtLeast(1f))
+            canvas.drawText(t, (left + right) / 2f, y, line)
         }
-        stroke.color = col(R.color.rt_band_text); stroke.strokeWidth = 1f
-        canvas.drawCircle(cx, cy, r, stroke)
-    }
-
-    private fun drawBricks(canvas: Canvas, left: Float, right: Float, top: Float) {
-        if (bricks.isEmpty()) return
-        val n = bricks.size
-        val gap = if (n > 10) 2f else 3f
-        val w = if (n <= 4) 30f else (right - left - gap * (n - 1)) / n
-        val h = 9f
-        var x = left
-        for (b in bricks) {
-            val r = RectF(x, top, x + w, top + h)
-            when (b) {
-                Brick.READ -> { fill.color = col(R.color.rt_brick); canvas.drawRoundRect(r, 1.5f, 1.5f, fill) }
-                Brick.EMPTY -> {
-                    stroke.color = col(R.color.rt_brick_empty); stroke.strokeWidth = 1f
-                    canvas.drawRoundRect(RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f), 1.5f, 1.5f, stroke)
-                }
-                Brick.TODAY_READ -> {
-                    fill.color = col(R.color.rt_brick_today); canvas.drawRoundRect(r, 1.5f, 1.5f, fill)
-                    stroke.color = col(R.color.rt_brick_today); stroke.strokeWidth = 1.2f
-                    canvas.drawRoundRect(RectF(r.left - 1.8f, r.top - 1.8f, r.right + 1.8f, r.bottom + 1.8f), 3f, 3f, stroke)
-                }
-                Brick.TODAY_EMPTY -> {
-                    stroke.color = col(R.color.rt_brick_today); stroke.strokeWidth = 1.5f
-                    canvas.drawRoundRect(RectF(r.left + 0.75f, r.top + 0.75f, r.right - 0.75f, r.bottom - 0.75f), 1.5f, 1.5f, stroke)
-                }
-            }
-            x += w + gap
+        centered(timeText, top + 29f, 19f)
+        val days = when {
+            activeDays % 100 in 11..14 -> "дней"
+            activeDays % 10 == 1 -> "день"
+            activeDays % 10 in 2..4 -> "дня"
+            else -> "дней"
         }
+        centered("$activeDays $days" + (progress?.let { "  ·  ${(it * 100).toInt()} %" } ?: ""), top + 49f, 14f)
     }
 
     companion object {

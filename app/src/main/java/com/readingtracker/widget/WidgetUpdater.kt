@@ -48,9 +48,9 @@ object WidgetUpdater {
             try {
                 val db = AppDatabase.getInstance(app)
                 val allSessions = db.sessionDao().getAllSessions()
-                val stats = StatsCalc.compute(com.readingtracker.data.Readings.expand(db.bookDao().getAllBooksSync(),
-                    allSessions, db.readingDao().getAll()), allSessions)
-                val views = build(app, stats)
+                val stats = StatsCalc.compute(db.bookDao().getAllBooksSync(), allSessions)
+                val quote = if (com.readingtracker.Prefs.statsOnly(app)) db.quoteDao().randomText() else null
+                val views = build(app, stats, quote)
                 manager.updateAppWidget(ids, views)
             } catch (_: Exception) {}
         }
@@ -69,7 +69,7 @@ object WidgetUpdater {
 
     private fun hours(m: Long) = com.readingtracker.ui.book.formatMinutes(m)
 
-    private fun build(c: Context, s: Stats): RemoteViews {
+    private fun build(c: Context, s: Stats, quote: String?): RemoteViews {
         val v = RemoteViews(c.packageName, R.layout.widget_reading)
 
         v.setTextViewText(R.id.wStreak, "${s.currentStreak}")
@@ -83,7 +83,8 @@ object WidgetUpdater {
             s.currentStreak >= s.bestStreak -> "Это рекордный стрик!"
             else -> "До рекорда (${s.bestStreak}) осталось ${s.bestStreak - s.currentStreak} ${daysWord(s.bestStreak - s.currentStreak)}"
         }
-        v.setTextViewText(R.id.wRecord, record)
+        v.setTextViewText(R.id.wRecord, if (com.readingtracker.Prefs.statsOnly(c))
+            quote?.replace("==","")?.replace('\n',' ')?.take(240).orEmpty() else record)
 
         // Неделя: последние 7 дней, сегодня справа
         for (i in 0 until 7) {

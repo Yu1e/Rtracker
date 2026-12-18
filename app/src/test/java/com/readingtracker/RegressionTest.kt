@@ -123,4 +123,66 @@ class RegressionTest {
         assertFalse(QuoteText.usablePage(emptyList()))
         assertFalse(QuoteText.usablePage(listOf("Копировать")))
     }
+
+    @Test fun explicitDaysSurvivePeriodFilterAndInvalidDataFallsBack() {
+        val d = date.minusDays(2)
+        val b = manual(80).copy(startDate=at(d), endDate=at(),
+            allocation=StatsCalc.encodeDays(mapOf(d to 25L,date to 55L)))
+        val s = StatsCalc.compute(listOf(b), emptyList(), now)
+        assertEquals(55L,s.todayMinutes)
+        assertEquals(25L,s.dayMinutes[d])
+        assertEquals(80L,s.totalMinutes)
+        val fallback = StatsCalc.compute(listOf(b.copy(allocation="bad")),emptyList(),now)
+        assertEquals(26L,fallback.todayMinutes)
+        assertEquals(80L,fallback.totalMinutes)
+    }
+
+    @Test fun stackCanRotateBothWaysWithoutChangingShelf() {
+        val books = (1L..4).map { book.copy(id=it,startDate=at()+it) }
+        val rotated = HomeData.compute(books,emptyList(),now=now,topId=2)
+        assertEquals(listOf(2L,4L,3L),rotated.reading.map { it.id })
+        assertEquals(2L,rotated.book?.id)
+        assertEquals(4,rotated.pending)
+        assertEquals(4L,HomeData.compute(books,emptyList(),now=now,topId=1).book?.id)
+    }
+
+    @Test fun oneCardDespiteTwoAttempts() {
+        val b = book.copy(status=Book.STATUS_FINISHED,endDate=now)
+        val attempts = listOf(Reading(1,1,1,at()-1000,at(),Book.STATUS_ABANDONED,false),
+            Reading(2,1,2,at(),now,Book.STATUS_FINISHED,true))
+        val job = ExportJob(false,setOf(Book.STATUS_FINISHED,Book.STATUS_ABANDONED),emptyList(),TagPlace.LAST,
+            from=date,to=date,parts=setOf(StatsPart.SUMMARY))
+        val body = Exporter.build(job,listOf(b),emptyList(),attempts).first().text
+        assertTrue(body.contains("книг брошено | 0"))
+        assertTrue(body.contains("книг дочитано | 1"))
+        assertEquals(2,Readings.parts(b,attempts,emptyList()).size)
+    }
+
+    @Test fun mixedExportRespectsNotesQuotesAndHiddenFields() {
+        val all = listOf(book,book.copy(id=2,title="Б",notes="Пометка"),book.copy(id=3,title="В"))
+        val job = ExportJob(true,setOf(Book.STATUS_READING),emptyList(),TagPlace.LAST,
+            fields=BookField.values().toSet(),mixed=true)
+        val quotes = listOf(Quote(bookId=3,text="Слова"))
+        val files = Exporter.build(job,all,emptyList(),quotes=quotes)
+        assertEquals(3,files.size)
+        val list = files.first().text
+        assertTrue(list.contains("Тест") && list.contains("[[Б]]") && list.contains("[[В]]"))
+        assertFalse(list.contains("Пометка"))
+        assertTrue(files.single { it.name=="Б.md" }.text.contains("Пометка"))
+        assertTrue(files.single { it.name=="В.md" }.text.contains("Слова"))
+        val limited = Exporter.build(job.copy(fields=setOf(BookField.MAIN)),all,emptyList(),quotes=quotes)
+        assertEquals(1,limited.size)
+        assertFalse(limited.first().text.contains("Пометка"))
+    }
+
+    @Test fun returningAfterGapIsMeasuredByEmptyDays() {
+        val b = manual(80).copy(allocation=StatsCalc.encodeDays(mapOf(date.minusDays(8) to 25L,date to 55L)))
+        assertEquals(7L, com.readingtracker.rewards.Achievements.longestPause(b,emptyList()))
+    }
+
+    @Test fun authorSpellingAndMultipleDevices() {
+        val a = book.copy(title="Стихотворения",author="Полонская")
+        assertTrue(BookMerge.similar(a,a.copy(id=2,author="Полонскаа", appPackage="custom")))
+        assertFalse(BookMerge.similar(a,a.copy(id=3,author="Иванов")))
+    }
 }

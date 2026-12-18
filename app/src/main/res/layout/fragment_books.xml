@@ -34,13 +34,23 @@
         app:layout_constraintBottom_toBottomOf="@id/tvHeader"
         app:layout_constraintEnd_toEndOf="parent" />
 
+    <LinearLayout android:id="@+id/filters" android:layout_width="0dp" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:paddingHorizontal="12dp"
+        app:layout_constraintTop_toBottomOf="@id/tvHeader" app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+        <Spinner android:id="@+id/statusFilter" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="48dp" android:contentDescription="Статус" />
+        <CheckBox android:id="@+id/compact" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:text="списком" android:visibility="gone" />
+    </LinearLayout>
+
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recyclerView"
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:clipToPadding="false"
         android:paddingBottom="88dp"
-        app:layout_constraintTop_toBottomOf="@id/tvHeader"
+        app:layout_constraintTop_toBottomOf="@id/filters"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />

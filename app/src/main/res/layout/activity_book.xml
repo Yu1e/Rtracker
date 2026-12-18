@@ -89,6 +89,9 @@
             android:layout_height="48dp"
             android:layout_marginBottom="8dp" />
 
+        <Button android:id="@+id/ownSource" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="Свой источник" android:visibility="visible"
+            style="@style/Widget.MaterialComponents.Button.TextButton" />
         <!-- Адрес: только у книги «В интернете»; «читать» откроет его в браузере -->
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/urlBlock"
@@ -159,7 +162,7 @@
                         android:id="@+id/etManualHours"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:maxLength="4"
+                        android:maxLength="7"
                         android:inputType="number" />
                 </com.google.android.material.textfield.TextInputLayout>
 
@@ -178,6 +181,9 @@
                 </com.google.android.material.textfield.TextInputLayout>
             </LinearLayout>
 
+            <Button android:id="@+id/days" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="Время по дням" android:visibility="visible"
+            style="@style/Widget.MaterialComponents.Button.TextButton" />
             <TextView
                 android:id="@+id/tvManualHint"
                 android:layout_width="wrap_content"
@@ -313,6 +319,9 @@
             android:visibility="gone"
             style="@style/Widget.MaterialComponents.Button.TextButton" />
 
+        <Button android:id="@+id/mergeBooks" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="Объединить с другой карточкой" android:visibility="gone"
+            style="@style/Widget.MaterialComponents.Button.TextButton" />
         <Button
             android:id="@+id/btnDelete"
             android:layout_width="match_parent"

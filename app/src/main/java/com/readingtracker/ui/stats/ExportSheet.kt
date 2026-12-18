@@ -61,6 +61,7 @@ class ExportSheet(
 
     // Карточки
     private var single = true
+    private var mixed = false
     private val fields = BookField.values().toMutableSet()
 
     // Теги
@@ -120,15 +121,19 @@ class ExportSheet(
             check("ещё и таблицы .csv (для Excel и других таблиц)", csv) { csv = it }
         } else {
             label("файлы")
-            choice(listOf("one" to "все в один .md", "many" to "каждая книга — свой .md"), if (single) "one" else "many") {
-                single = it == "one"; rebuild()
+            choice(listOf("one" to "общий список", "mixed" to "смешанный", "many" to "по книге"),
+                if (mixed) "mixed" else if (single) "one" else "many") {
+                mixed = it == "mixed"
+                single = it != "many"
+                rebuild()
             }
+            if (mixed) small("Карточки с выбранными заметками или цитатами — отдельными файлами. В списке останутся ссылки.")
             label("что в карточке")
             check("автор, название, жанр", BookField.MAIN in fields) { toggle(fields, BookField.MAIN, it) }
             check("статус, когда, источник", BookField.STATUS in fields) { toggle(fields, BookField.STATUS, it) }
             check("сколько времени, оценка", BookField.TIME in fields) { toggle(fields, BookField.TIME, it) }
             check("заметки", BookField.NOTES in fields) { toggle(fields, BookField.NOTES, it) }
-            check(if (single) "цитаты (отдельными заметками, название книги — ссылка)" else "цитаты (после сведений о книге)",
+            check(if (mixed) "цитаты" else if (single) "цитаты (отдельными заметками, название книги — ссылка)" else "цитаты (после сведений о книге)",
                 BookField.QUOTES in fields) { toggle(fields, BookField.QUOTES, it) }
         }
 
@@ -168,10 +173,15 @@ class ExportSheet(
             setOnClickListener { submit() }
         }
         root.addView(go, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(18) })
+        root.addView(text("Отправить…",16f,bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0,px(16),0,px(16))
+            setOnClickListener { submit(share = true) }
+        })
         Fonts.apply(root)
     }
 
-    private fun submit() {
+    private fun submit(share: Boolean = false) {
         if (statuses.isEmpty()) { toast("Отметь хотя бы один статус книг"); return }
         if (!booksMode && parts.isEmpty()) { toast("Отметь, что войдёт в файл"); return }
         if (booksMode && fields.isEmpty() && single) { toast("Отметь, что будет в карточке"); return }
@@ -186,7 +196,7 @@ class ExportSheet(
             parts = parts.toSet(), csv = csv
         )
         dialog.dismiss()
-        onExport(job)
+        onExport(job.copy(share = share, mixed = booksMode && mixed))
     }
 
     // ── Период ───────────────────────────────────────────────────────────────

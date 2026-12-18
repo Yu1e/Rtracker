@@ -150,6 +150,10 @@ class OverlayManager(private val context: Context) {
         view.findViewById<TextView>(R.id.tvAppName).text = appName
         val etTitle = view.findViewById<EditText>(R.id.etTitle)
         val etAuthor = view.findViewById<EditText>(R.id.etAuthor)
+        val surface = (view as androidx.cardview.widget.CardView).cardBackgroundColor.defaultColor
+        val ink = com.readingtracker.ui.RtColors.onColor(surface)
+        etTitle.setTextColor(ink)
+        etAuthor.setTextColor(ink)
         etTitle.setText(title)
         etAuthor.setText(author)
         // Название уже взято с экрана: клавиатура не выскакивает, достаточно нажать «Начать читать»

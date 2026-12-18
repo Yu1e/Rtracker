@@ -3,6 +3,7 @@
     <!-- Ч/б: цвета берутся из rt_colors (светлая) и values-night/rt_colors (тёмная).
          Атрибуты rt_* — цвета текущего оформления, см. ui/RtTheme. -->
     <style name="Theme.ReadingTracker" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="alertDialogTheme">@style/RtDialog</item>
         <item name="colorPrimary">@color/rt_ink</item>
         <item name="colorPrimaryVariant">@color/rt_ink</item>
         <item name="colorOnPrimary">@color/rt_bg</item>
@@ -270,5 +271,18 @@
         <item name="android:layout_height">wrap_content</item>
         <item name="android:textSize">13dp</item>
         <item name="android:textColor">?attr/rt_ink2</item>
+    </style>
+    <style name="RtDialog" parent="ThemeOverlay.MaterialComponents.MaterialAlertDialog">
+        <item name="buttonBarPositiveButtonStyle">@style/RtDialogButton</item>
+        <item name="buttonBarNegativeButtonStyle">@style/RtDialogButton</item>
+        <item name="buttonBarNeutralButtonStyle">@style/RtDialogButton</item>
+    </style>
+    <style name="RtDialogButton" parent="Widget.MaterialComponents.Button.TextButton.Dialog">
+        <item name="cornerRadius">20dp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="backgroundTint">?attr/colorSurface</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="strokeColor">?attr/colorControlHighlight</item>
+        <item name="android:layout_marginHorizontal">3dp</item>
     </style>
 </resources>

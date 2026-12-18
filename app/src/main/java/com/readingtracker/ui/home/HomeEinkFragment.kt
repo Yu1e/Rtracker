@@ -75,7 +75,7 @@ class HomeEinkFragment : Fragment() {
                 val books = db.bookDao().getAllBooksSync()
                 val sessions = db.sessionDao().getAllSessions()
                 val readings = db.readingDao().getAll()
-                HomeData.compute(books, sessions, readings) to Achievements.pending(ctx, books, sessions, readings)
+                HomeData.compute(books, sessions, readings) to Achievements.pending(ctx, books, sessions, readings, db.quoteDao().bookIds())
             }
             if (_b == null) return@launch
             data = d

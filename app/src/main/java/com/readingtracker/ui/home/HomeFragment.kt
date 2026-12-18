@@ -61,6 +61,32 @@ class HomeFragment : Fragment() {
         // Столбики недели — в раздел «по дням»
         b.weekBars.setOnClickListener { (activity as? com.readingtracker.MainActivity)?.goToStats(com.readingtracker.ui.stats.StatsFragment.SEC_DAYS) }
 
+        b.addBook.setOnClickListener { BookActivity.create(requireContext()) }
+        var x = 0f
+        var y = 0f
+        b.bookCover.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    x = ev.x; y = ev.y
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (kotlin.math.abs(ev.y - y) > kotlin.math.abs(ev.x - x))
+                        v.parent.requestDisallowInterceptTouchEvent(true)
+                }
+                android.view.MotionEvent.ACTION_UP -> {
+                    val dy = ev.y - y
+                    val stack = data?.reading.orEmpty()
+                    if (kotlin.math.abs(dy) > 24 * resources.displayMetrics.density &&
+                        kotlin.math.abs(dy) > kotlin.math.abs(ev.x - x)) {
+                        if (stack.size > 1) {
+                            topId = if (dy < 0) stack[1].id else stack.last().id
+                            load()
+                        }
+                    } else if (kotlin.math.abs(ev.x - x) < 24 * resources.displayMetrics.density) v.performClick()
+                }
+            }
+            true
+        }
         b.bookCover.setOnClickListener {
             val book = data?.book
             if (book != null) BookActivity.open(requireContext(), book.id) else BookActivity.create(requireContext())
@@ -81,15 +107,19 @@ class HomeFragment : Fragment() {
         super.onPause()
     }
 
+    private var topId: Long? = null
+    private var loading: kotlinx.coroutines.Job? = null
     private fun load() {
         val ctx = requireContext().applicationContext
-        viewLifecycleOwner.lifecycleScope.launch {
+        val selected = topId
+        loading?.cancel()
+        loading = viewLifecycleOwner.lifecycleScope.launch {
             val (d, rewards) = withContext(Dispatchers.IO) {
                 val db = AppDatabase.getInstance(ctx)
                 val books = db.bookDao().getAllBooksSync()
                 val sessions = db.sessionDao().getAllSessions()
                 val readings = db.readingDao().getAll()
-                HomeData.compute(books, sessions, readings) to Achievements.pending(ctx, books, sessions, readings)
+                HomeData.compute(books, sessions, readings, topId = selected) to Achievements.pending(ctx, books, sessions, readings, db.quoteDao().bookIds())
             }
             if (_b == null) return@launch
             data = d
@@ -124,7 +154,7 @@ class HomeFragment : Fragment() {
             }
             Ribbons.setCurrent(ctx, items.first().palette)
             val progress = if (book.pagesTotal > 0) book.pagesRead / book.pagesTotal.toFloat() else null
-            b.bookCover.setBooks(items, formatHM(d.bookMinutes), d.bricks, progress)
+            b.bookCover.setBooks(items, formatHM(d.bookMinutes), d.activeDays, progress)
         } else {
             Ribbons.setCurrent(ctx, Ribbons.fallback)
             b.bookCover.setEmpty("здесь появится книга, которую ты читаешь")
@@ -198,7 +228,10 @@ class HomeFragment : Fragment() {
             }
         }
         // В ряду «Свет» первым, остальные как были
-        buildReaders(readers.sortedBy { if (it.value == "Свет") 0 else 1 }.map { it.key to it.value })
+        val chrome = com.readingtracker.service.WebReading.CHROME
+        val row = readers.sortedBy { if (it.value == "Свет") 0 else 1 }.map { it.key to it.value }
+        buildReaders(if (ctx.packageManager.getLaunchIntentForPackage(chrome) != null)
+            row + (chrome to "Chrome") else row)
 
         // Сегодня за книгой
         val goal = Prefs.goalMinutes(ctx)
@@ -243,7 +276,15 @@ class HomeFragment : Fragment() {
                 if (btnBg != 0) setBackgroundResource(btnBg)
                 isClickable = true
                 isFocusable = true
-                setOnClickListener { ReaderLauncher.open(ctx, pkg) }
+                setAutoSizeTextTypeUniformWithConfiguration(9,13,1,TypedValue.COMPLEX_UNIT_DIP)
+                setOnClickListener {
+                    if (pkg == com.readingtracker.service.WebReading.CHROME) {
+                        val book = data?.book
+                        if (book?.appPackage == Book.PKG_ONLINE && book.url.isNotBlank())
+                            com.readingtracker.service.WebReading.open(ctx, book.id, book.url)
+                        else ctx.packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) }
+                    } else ReaderLauncher.open(ctx, pkg)
+                }
             }
             val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
             if (i > 0) lp.marginStart = (6 * dp).toInt()
@@ -270,7 +311,7 @@ class HomeFragment : Fragment() {
     companion object {
         private const val READ_DELAY_MS = 800L
         /** Книги не в телефонной читалке: «читать» для них — таймер. */
-        val OFF_PHONE = setOf(Book.PKG_PAPER, Book.PKG_ONLINE, Book.PKG_OTHER)
+        val OFF_PHONE = setOf(Book.PKG_PAPER, Book.PKG_ONLINE, Book.PKG_OTHER, "audio", "custom")
         private val MONTHS_GEN = arrayOf(
             "января", "февраля", "марта", "апреля", "мая", "июня",
             "июля", "августа", "сентября", "октября", "ноября", "декабря"

@@ -23,7 +23,7 @@ data class HomeData(
     /** Читаемые книги для стопки: первая — сверху (читалась последней), не больше трёх. */
     val reading: List<Book>,
     val bookMinutes: Long,
-    val bricks: List<BookCoverView.Brick>,
+    val activeDays: Int,
     val finishedThisMonth: List<Book>,
     /** Призраков на полке: сколько книг во временных статусах (не больше четырёх). */
     val ghosts: Int,
@@ -40,9 +40,9 @@ data class HomeData(
         private fun Long.toDate(): LocalDate = Instant.ofEpochMilli(this).atZone(zone).toLocalDate()
 
         fun compute(books: List<Book>, sessions: List<ReadingSession>, readings: List<Reading> = emptyList(),
-                    now: Long = System.currentTimeMillis()): HomeData {
-            // Перечитанная книга считается по прочтениям: каждое дочитанное — на полку своего месяца
-            val byReading = Readings.expand(books, sessions, readings, now)
+                    now: Long = System.currentTimeMillis(), topId: Long? = null): HomeData {
+            // На полке и в итогах каждая карточка учитывается один раз.
+            val byReading = books
             val st = StatsCalc.compute(byReading, sessions, now)
             val today = st.today
 
@@ -63,22 +63,21 @@ data class HomeData(
             val readingAll = books.filter { Book.isReading(it.status) }
                 .sortedByDescending { lastRead[it.id] ?: it.startDate }
             // В стопке три самые свежие; та, что дольше всех не открывалась, остаётся только в «книгах»
-            val reading = readingAll.take(3)
+            val recent = readingAll.take(3)
+            val index = recent.indexOfFirst { it.id == topId }.coerceAtLeast(0)
+            val reading = recent.drop(index) + recent.take(index)
             val book = reading.firstOrNull()
 
             var bookMinutes = 0L
-            var bricks = emptyList<BookCoverView.Brick>()
+            var activeDays = 0
             if (book != null) {
-                // У перечитываемой книги на манжетке — текущее прочтение
                 val current = Readings.parts(book, readings, sessions, now).lastOrNull()
                 val from = current?.reading?.startDate ?: Long.MIN_VALUE
                 val own = sessions.filter { it.bookId == book.id && it.startTime >= from }
-                val fromSessions = own.sumOf { s -> ((s.endTime ?: now) - s.startTime).coerceAtLeast(0) / 60_000 }
-                bookMinutes = current?.minutes ?: if (book.totalMinutes > 0) book.totalMinutes else fromSessions
-                val readDays = own.map { it.startTime.toDate() }.toMutableSet()
-                if (current == null || current.reading.number == 1) StatsCalc.manualDays(book) { day, _ -> readDays += day }
-                val start = (listOf((current?.reading?.startDate ?: book.startDate).toDate()) + readDays).minOrNull() ?: today
-                bricks = buildBricks(start, today, readDays)
+                bookMinutes = current?.minutes ?: maxOf(book.totalMinutes, own.sumOf { Readings.sessionMinutes(it, now) })
+                activeDays = StatsCalc.compute(listOf(book), own, now).dayMinutes.count { (day, m) ->
+                    m > 0 && (current == null || day >= from.toDate())
+                }
             }
 
             val monthStart = today.withDayOfMonth(1)
@@ -96,7 +95,7 @@ data class HomeData(
                 book = book,
                 reading = reading,
                 bookMinutes = bookMinutes,
-                bricks = bricks,
+                activeDays = activeDays,
                 finishedThisMonth = finished,
                 ghosts = books.count { Book.isOpen(it.status) }.coerceAtMost(4),
                 pending = books.count { Book.isOpen(it.status) },
@@ -112,37 +111,5 @@ data class HomeData(
             )
         }
 
-        /** Кирпичик — день с книгой; у долгих книг кирпичик становится неделей. Не больше 13. */
-        fun buildBricks(start: LocalDate, today: LocalDate, readDays: Set<LocalDate>): List<BookCoverView.Brick> {
-            val days = (ChronoUnit.DAYS.between(start, today) + 1).toInt().coerceAtLeast(1)
-            val maxBricks = 13
-            val out = mutableListOf<BookCoverView.Brick>()
-            if (days <= maxBricks) {
-                for (i in 0 until days) {
-                    val d = start.plusDays(i.toLong())
-                    val read = d in readDays
-                    out += when {
-                        d == today && read -> BookCoverView.Brick.TODAY_READ
-                        d == today -> BookCoverView.Brick.TODAY_EMPTY
-                        read -> BookCoverView.Brick.READ
-                        else -> BookCoverView.Brick.EMPTY
-                    }
-                }
-            } else {
-                // Недели, считая от сегодняшнего дня назад
-                val weeks = (days + 6) / 7
-                for (w in (weeks - 1) downTo 0) {
-                    val end = today.minusDays(w * 7L)
-                    val read = (0 until 7).any { end.minusDays(it.toLong()) in readDays }
-                    out += when {
-                        w == 0 && read -> BookCoverView.Brick.TODAY_READ
-                        w == 0 -> BookCoverView.Brick.TODAY_EMPTY
-                        read -> BookCoverView.Brick.READ
-                        else -> BookCoverView.Brick.EMPTY
-                    }
-                }
-            }
-            return out.takeLast(maxBricks)
-        }
     }
 }

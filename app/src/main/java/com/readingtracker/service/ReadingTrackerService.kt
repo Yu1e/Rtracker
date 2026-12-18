@@ -554,7 +554,12 @@ class ReadingTrackerService : Service() {
         }
         withContext(Dispatchers.Main) {
             activeBookId = bookId
-            if (foregroundReadingApp == pkg && isScreenOn) startSessionInternal(bookId, pkg)
+            if (foregroundReadingApp == pkg && isScreenOn) {
+                if (choosing == pkg) endChoosing()
+                startSessionInternal(bookId, pkg)
+                updateNotification()
+                android.widget.Toast.makeText(this@ReadingTrackerService,"Время чтения идёт",android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -690,9 +695,10 @@ class ReadingTrackerService : Service() {
                 ReaderScreen.normalize(it.author) == ReaderScreen.normalize(author) }
                 ?: open.firstOrNull { it.appPackage == pkg } ?: open.firstOrNull()
                 ?: candidates.singleOrNull { candidate ->
-                    candidate.appPackage == pkg && ReaderScreen.possibleTypo(candidate.title, title) &&
+                    ReaderScreen.possibleTypo(candidate.title, title) &&
                         (author.isNullOrBlank() || candidate.author.isBlank() ||
-                            ReaderScreen.normalize(candidate.author) == ReaderScreen.normalize(author))
+                            ReaderScreen.normalize(candidate.author) == ReaderScreen.normalize(author) ||
+                            ReaderScreen.possibleTypo(candidate.author,author))
                 }
             withContext(Dispatchers.Main) {
                 if (foregroundReadingApp != pkg) return@withContext

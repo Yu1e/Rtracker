@@ -43,6 +43,7 @@ object QuoteDialog {
         val dp = activity.resources.displayMetrics.density
         fun px(v: Float) = (v * dp).toInt()
         var bookId = preset
+        var previous: Quote? = null
         fun name(id: Long) = books.firstOrNull { it.id == id }?.let { Book.displayName(it) } ?: "выбрать книгу"
 
         val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(px(20f), px(8f), px(20f), 0) }
@@ -70,22 +71,54 @@ object QuoteDialog {
             hint = if (tags.isEmpty()) "теги через пробел" else "теги через пробел: " + tags.take(4).joinToString(" ") { "#$it" }
             textSize = 14f; isSingleLine = true
         }
-        box.addView(bookView); box.addView(etText); box.addView(etTags)
+        box.addView(bookView); box.addView(etText); box.addView(QuoteTools.marker(etText)); box.addView(etTags)
 
-        AlertDialog.Builder(activity)
-            .setTitle("цитата")
-            .setView(android.widget.ScrollView(activity).apply { addView(box) })
-            .setPositiveButton("Сохранить") { _, _ ->
-                val t = etText.text.toString().trim()
-                if (t.isEmpty()) { Toast.makeText(activity, "Цитата пустая", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
-                val q = Quote(bookId = bookId, text = t, tags = Quote.joinTags(Quote.parseTags(etTags.text.toString())))
+        box.addView(android.widget.Button(activity).apply {
+            text = "Продолжить предыдущую"
+            isAllCaps = false
+            setOnClickListener {
+                val id = bookId
                 activity.lifecycleScope.launch {
-                    withContext(Dispatchers.IO) { AppDatabase.getInstance(activity).quoteDao().insert(q) }
-                    Toast.makeText(activity, "Цитата сохранена", Toast.LENGTH_SHORT).show()
-                    onSaved()
+                    val last = AppDatabase.getInstance(activity).quoteDao().forBook(id)
+                        .maxWithOrNull(compareBy<Quote> { it.createdAt }.thenBy { it.id })
+                    if (id != bookId || previous != null || !isAttachedToWindow) return@launch
+                    if (last == null) {
+                        Toast.makeText(activity,"У этой книги ещё нет цитат",Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    previous = last
+                    bookView.isEnabled = false
+                    isEnabled = false
+                    text = "Продолжаешь предыдущую цитату"
+                    etText.setText(last.text.trimEnd() + "\n\n" + etText.text.toString().trimStart())
+                    etText.setSelection(etText.length())
+                    etTags.setText((Quote.splitTags(last.tags) + Quote.parseTags(etTags.text.toString())).distinct().joinToString(" "))
                 }
             }
+        })
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("цитата")
+            .setView(android.widget.ScrollView(activity).apply { addView(box) })
+            .setPositiveButton("Сохранить",null)
             .setNegativeButton("Отмена", null)
-            .show()
+            .show().also { QuoteTools.adapt(it, etText) }
+        dialog.getButton(-1).setOnClickListener { button ->
+            val t = etText.text.toString().trim()
+            if (t.isEmpty()) { etText.error = "Цитата пустая"; return@setOnClickListener }
+            val q = Quote(bookId = bookId, text = t, tags = Quote.joinTags(Quote.parseTags(etTags.text.toString())))
+            button.isEnabled = false
+            activity.lifecycleScope.launch {
+                val ok = runCatching { QuoteTools.store(AppDatabase.getInstance(activity),q,previous) }.getOrDefault(false)
+                if (ok) {
+                    dialog.dismiss()
+                    com.readingtracker.widget.WidgetUpdater.update(activity)
+                    Toast.makeText(activity, "Цитата сохранена", Toast.LENGTH_SHORT).show()
+                    onSaved()
+                } else {
+                    button.isEnabled = true
+                    Toast.makeText(activity,"Не удалось сохранить. Проверь книгу",Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 }

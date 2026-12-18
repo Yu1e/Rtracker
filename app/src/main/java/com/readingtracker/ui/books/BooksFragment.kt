@@ -32,14 +32,55 @@ class BooksFragment : Fragment() {
         b.recyclerView.layoutManager = LinearLayoutManager(requireContext())
         b.recyclerView.adapter = adapter
 
-        vm.allBooks.observe(viewLifecycleOwner) { list ->
-            adapter.submitList(list)
-            b.tvEmpty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+        val states = listOf("", Book.STATUS_READING, Book.STATUS_REREADING, Book.STATUS_FINISHED,
+            Book.STATUS_PAUSED, Book.STATUS_ABANDONED)
+        val compact = object : androidx.recyclerview.widget.RecyclerView.Adapter<SimpleRow>() {
+            var rows = emptyList<Book>()
+            override fun getItemCount() = rows.size
+            override fun onCreateViewHolder(parent: ViewGroup, type: Int) = SimpleRow(android.widget.TextView(parent.context).apply {
+                val d = resources.displayMetrics.density
+                setPadding((16*d).toInt(),(6*d).toInt(),(16*d).toInt(),(6*d).toInt())
+                textSize = 15f
+                isFocusable = true
+            })
+            override fun onBindViewHolder(h: SimpleRow, i: Int) {
+                val book = rows[i]
+                h.text.text = Book.displayName(book)
+                h.text.setOnClickListener { BookActivity.open(it.context, book.id) }
+            }
         }
+        fun refresh() {
+            if (_b == null) return
+            val state = states.getOrNull(b.statusFilter.selectedItemPosition).orEmpty()
+            val list = vm.allBooks.value.orEmpty().filter { state.isEmpty() || it.status == state }
+            b.compact.visibility = if (state == Book.STATUS_FINISHED) View.VISIBLE else View.GONE
+            if (state == Book.STATUS_FINISHED && b.compact.isChecked) {
+                compact.rows = list
+                if (b.recyclerView.adapter !== compact) b.recyclerView.adapter = compact
+                compact.notifyDataSetChanged()
+            } else {
+                if (b.recyclerView.adapter !== adapter) b.recyclerView.adapter = adapter
+                adapter.submitList(list)
+            }
+            b.tvEmpty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+            b.tvEmpty.text = if (state.isEmpty()) "Книг пока нет. Добавь книгу кнопкой +." else "Нет книг с таким статусом"
+        }
+        b.statusFilter.adapter = android.widget.ArrayAdapter(requireContext(),android.R.layout.simple_spinner_dropdown_item,
+            states.map { if(it.isEmpty()) "Все статусы" else Book.statusLabel(it) })
+        b.statusFilter.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) = refresh()
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) = Unit
+        }
+        b.compact.setOnCheckedChangeListener { _, _ -> refresh() }
+        vm.allBooks.observe(viewLifecycleOwner) { refresh() }
+        com.readingtracker.data.AppDatabase.getInstance(requireContext()).quoteDao().observeBookIds()
+            .observe(viewLifecycleOwner) { adapter.quoted = it.toSet(); adapter.notifyDataSetChanged() }
 
         b.fabAdd.setOnClickListener { BookActivity.create(requireContext()) }
         ManualTimer.addListener(timerChanged)
     }
+
+    private class SimpleRow(val text: android.widget.TextView) : androidx.recyclerview.widget.RecyclerView.ViewHolder(text)
 
     private val timerChanged: () -> Unit = { _b?.recyclerView?.adapter?.notifyDataSetChanged() }
 
