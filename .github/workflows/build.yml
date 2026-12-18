@@ -12,11 +12,14 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: 56be8973805da2f6b1a27101137425e987493937
-          persist-credentials: false
+      - name: Fetch and verify source
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/src.tgz" "https://codeload.github.com/Yu1e/Rtracker/tar.gz/56be8973805da2f6b1a27101137425e987493937"
+          tar xzf "$RUNNER_TEMP/src.tgz" --strip-components=1
+          git init -q
+          git add -f .
+          test "$(git write-tree)" = "3dc6724f7cf6467d5961c73ff40f0b8624fa49c4"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
