@@ -25,8 +25,6 @@ data class HomeData(
     val bookMinutes: Long,
     val activeDays: Int,
     val finishedThisMonth: List<Book>,
-    /** Призраков на полке: сколько книг во временных статусах (не больше четырёх). */
-    val ghosts: Int,
     /** Книги во временном статусе — читаются или отложены: число после плюса над полкой. */
     val pending: Int,
     val todayMinutes: Long,
@@ -111,7 +109,6 @@ data class HomeData(
                 bookMinutes = bookMinutes,
                 activeDays = activeDays,
                 finishedThisMonth = finished,
-                ghosts = pending.coerceAtMost(4),
                 pending = pending,
                 todayMinutes = st.todayMinutes,
                 streak = st.currentStreak,

@@ -6,6 +6,7 @@ import com.readingtracker.service.QuoteText
 import com.readingtracker.service.ReaderScreen
 import com.readingtracker.stats.StatsCalc
 import com.readingtracker.ui.home.HomeData
+import com.readingtracker.ui.home.placeLongRow
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
@@ -75,7 +76,6 @@ class RegressionTest {
         val home = HomeData.compute(books, emptyList(), now = now)
         assertEquals(0, home.finishedThisMonth.size)
         assertEquals(4, home.pending)
-        assertEquals(4, home.ghosts)
         assertEquals(3, home.reading.size)
         assertTrue(home.reading.none { it.id == 4L })
     }
@@ -207,7 +207,7 @@ class RegressionTest {
         assertNotEquals(seed(60),seed(61))
     }
 
-    @Test fun allOpenBooksCountEvenWhenThereAreOnlyFourSilhouettes() {
+    @Test fun shelfCountsEveryOpenBookIncludingPausedAndRereading() {
         val open = (1L..10).map { book.copy(id=it, status=when(it) {
             in 1L..6L -> Book.STATUS_PAUSED
             7L -> Book.STATUS_REREADING
@@ -217,8 +217,23 @@ class RegressionTest {
         val home = HomeData.compute(open + finished,emptyList(),now=now)
         assertEquals(8,home.finishedThisMonth.size)
         assertEquals(10,home.pending)
-        assertEquals(4,home.ghosts)
         assertEquals(3,home.reading.size)
+    }
+
+    @Test fun everyOpenBookHasItsOwnSpaceInLongRows() {
+        for (n in listOf(5, 6, 8, 10, 20, 40)) for (scale in listOf(1f, 0.6f)) {
+            var drawn = 0
+            var previousLeft = 94f
+            val left = placeLongRow(n, 94f, scale, kotlin.random.Random(12)) { x, w, h, angle ->
+                assertTrue(x + h * kotlin.math.sin(Math.toRadians(angle.toDouble())) < previousLeft)
+                previousLeft = x - w
+                drawn++
+            }
+            assertEquals(n, drawn)
+            assertEquals(previousLeft, left, 0.001f)
+            val measured = placeLongRow(n, 0f, scale, kotlin.random.Random(12)) { _, _, _, _ -> }
+            assertEquals(94f - left, -measured, 0.001f)
+        }
     }
 
     @Test fun datesKeepBothYearsAndIgnoreTimeWithinADay() {

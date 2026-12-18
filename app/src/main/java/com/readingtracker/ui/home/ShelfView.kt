@@ -43,7 +43,7 @@ class ShelfView @JvmOverloads constructor(
     /** ids готовых книг по порядку дочитывания (первая встанет у стенки); ghosts — сколько читается. */
     fun set(finishedIds: List<Long>, ghosts: Int) {
         this.bookIds = finishedIds
-        this.ghosts = ghosts.coerceIn(0, 4)
+        this.ghosts = ghosts.coerceAtLeast(0)
         contentDescription = "книг за месяц: ${finishedIds.size}" + if (ghosts > 0) ", открыто: $ghosts" else ""
         invalidate()
     }
@@ -134,6 +134,9 @@ class ShelfView @JvmOverloads constructor(
     private fun placeGhosts(canvas: Canvas?, edge: Float, base: Float, small: Boolean): Float {
         val r = Random(seed + 7)
         val k = if (small) 0.6f else 1f
+        if (ghosts > 4) return placeLongRow(ghosts, edge, k, r) { xr, w, h, angle ->
+            if (canvas != null) drawGhost(canvas, xr, base, w, h, angle)
+        }
         val lean = leaning()
         var left = edge
         // Стоят домино: первый прислоняется к книгам, следующий — к предыдущему
@@ -187,13 +190,13 @@ class ShelfView @JvmOverloads constructor(
         var left = right + 1.2f
         if (withGhost && ghosts > 0) {
             val edge = if (ids.isNotEmpty()) left else wall
-            // Три наклонные книги и лежащая рядом могут оказаться шире самой полки.
+            // Уменьшаем группу только если она одна шире полки.
             val space = ghostSpace(small)
             val limit = if (small) 62f else 86f
             if (space > limit) {
                 val k = limit / space
                 canvas.save()
-                canvas.scale(k, k, edge, base)
+                canvas.scale(k, if (ghosts > 4) kotlin.math.sqrt(k) else k, edge, base)
                 placeGhosts(canvas, edge, base, small)
                 canvas.restore()
                 left = edge - limit
@@ -235,16 +238,17 @@ class ShelfView @JvmOverloads constructor(
                 if (acc + w > topSpace) break
                 acc += w; top += bookIds[i]; i++
             }
-            val rest = bookIds.drop(i)
-            val bottom = mutableListOf<Long>()
-            acc = 0f
-            for (id in rest) {
-                val w = spineFor(id, true).w + 1.2f
-                if (acc + w > 70f) break
-                acc += w; bottom += id
-            }
+            // При переходе на мелкий размер все книги могут поместиться сверху.
+            // Не оставляем нижнюю полку пустой.
+            if (top.size == bookIds.size && top.isNotEmpty()) top.removeAt(top.lastIndex)
+            val bottom = bookIds.drop(top.size)
             row(canvas, wall, 29f, top, true, true)
-            val bottomLeft = row(canvas, wall, 61f, bottom, true, false)
+            val widthNeeded = bottom.sumOf { (spineFor(it, true).w + 1.2f).toDouble() }.toFloat()
+            val fit = 70f / widthNeeded.coerceAtLeast(70f)
+            canvas.save()
+            canvas.scale(fit, kotlin.math.sqrt(fit), wall, 61f)
+            val bottomLeft = wall + (row(canvas, wall, 61f, bottom, true, false) - wall) * fit
+            canvas.restore()
             line.color = shelfColor; line.strokeWidth = 2.2f; line.strokeCap = Paint.Cap.BUTT
             canvas.drawLine(28f, 30f, 95.3f, 30f, line)
             canvas.drawLine(minOf(bottomLeft - 4f, 28f).coerceAtLeast(0f), 62f, 95.3f, 62f, line)
@@ -253,4 +257,22 @@ class ShelfView @JvmOverloads constructor(
         }
         canvas.restore()
     }
+}
+
+
+/** В длинном ряду крайняя книга опирается на соседнюю. Возвращает левый край ряда. */
+internal inline fun placeLongRow(
+    count: Int, edge: Float, k: Float, random: Random,
+    draw: (right: Float, width: Float, height: Float, angle: Float) -> Unit
+): Float {
+    var right = edge - 1.1f * k
+    for (i in 0 until count) {
+        val w = (9f + 2.5f * random.nextFloat()) * k
+        val h = (36f + 8f * random.nextFloat()) * k
+        val angle = if (i == count - 1) 11f else 0f
+        val xr = right - h * sin(Math.toRadians(angle.toDouble())).toFloat()
+        draw(xr, w, h, angle)
+        right = xr - w - 1.2f * k
+    }
+    return right + 1.2f * k
 }
