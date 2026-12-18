@@ -63,15 +63,9 @@ class ShelfView @JvmOverloads constructor(
         Mode.MIX -> minOf(1 + Random(seed + 1).nextInt(ghosts - 1), 3)
     }
 
-    /** Сколько места по ширине займут призраки. */
-    private fun ghostSpace(small: Boolean): Float {
-        if (ghosts == 0) return 0f
-        val k = if (small) 0.6f else 1f
-        val lean = leaning(); val lie = ghosts - lean
-        val leanW = when (lean) { 0 -> 0f; 1 -> 20f; 2 -> 30f; else -> 41f }
-        val lieW = if (lie > 0) 44f else 0f
-        return (leanW + lieW + if (lean > 0 && lie > 0) 1.5f else 0f) * k
-    }
+    /** Замер и отрисовка используют одни углы, размеры и случайные сдвиги. */
+    private fun ghostSpace(small: Boolean): Float =
+        if (ghosts == 0) 0f else -placeGhosts(null, 0f, 0f, small)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(resolveSize((96 * d).toInt(), widthMeasureSpec), resolveSize((64 * d).toInt(), heightMeasureSpec))
@@ -137,7 +131,7 @@ class ShelfView @JvmOverloads constructor(
     }
 
     /** Ставит призраков слева от x (край книг или стенка); возвращает новый левый край. */
-    private fun placeGhosts(canvas: Canvas, edge: Float, base: Float, small: Boolean): Float {
+    private fun placeGhosts(canvas: Canvas?, edge: Float, base: Float, small: Boolean): Float {
         val r = Random(seed + 7)
         val k = if (small) 0.6f else 1f
         val lean = leaning()
@@ -158,7 +152,7 @@ class ShelfView @JvmOverloads constructor(
                 val t = (h * cos(r2) - pw * sin(r1)) / cos(r1)
                 (ppx - pw * cos(r1) + t * sin(r1) - h * sin(r2)).toFloat()
             }
-            drawGhost(canvas, xr, base, w, h, a)
+            if (canvas != null) drawGhost(canvas, xr, base, w, h, a)
             left = xr - w * cos(Math.toRadians(a.toDouble())).toFloat()
             prev = Triple(w, xr, a)
         }
@@ -172,7 +166,7 @@ class ShelfView @JvmOverloads constructor(
                 val len = (34f + r.nextFloat() * 6f) * k
                 val th = (8.5f + r.nextFloat() * 1.5f) * k
                 val xr = right - r.nextFloat() * 3f * k
-                drawLyingGhost(canvas, xr, y, len, th)
+                if (canvas != null) drawLyingGhost(canvas, xr, y, len, th)
                 minLeft = minOf(minLeft, xr - len)
                 y -= th + 0.4f
             }
@@ -192,7 +186,20 @@ class ShelfView @JvmOverloads constructor(
         }
         var left = right + 1.2f
         if (withGhost && ghosts > 0) {
-            left = placeGhosts(canvas, if (ids.isNotEmpty()) left else wall, base, small)
+            val edge = if (ids.isNotEmpty()) left else wall
+            // Три наклонные книги и лежащая рядом могут оказаться шире самой полки.
+            val space = ghostSpace(small)
+            val limit = if (small) 62f else 86f
+            if (space > limit) {
+                val k = limit / space
+                canvas.save()
+                canvas.scale(k, k, edge, base)
+                placeGhosts(canvas, edge, base, small)
+                canvas.restore()
+                left = edge - limit
+            } else {
+                left = placeGhosts(canvas, edge, base, small)
+            }
         }
         return left
     }
@@ -220,11 +227,12 @@ class ShelfView @JvmOverloads constructor(
         } else {
             // Две полки: сначала заполняется верхняя, потом нижняя; призрачные — на верхней
             val top = mutableListOf<Long>()
+            val topSpace = 62f - ghostSpace(true)
             var acc = 0f
             var i = 0
             while (i < bookIds.size) {
                 val w = spineFor(bookIds[i], true).w + 1.2f
-                if (acc + w > 62f - ghostSpace(true)) break
+                if (acc + w > topSpace) break
                 acc += w; top += bookIds[i]; i++
             }
             val rest = bookIds.drop(i)
