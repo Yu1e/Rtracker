@@ -105,7 +105,7 @@ object Ribbons {
 enum class TailKind { DOWN, UP, SIDE }
 
 /**
- * Маршрут ленты в координатах обложки (обложка 150×225, страницы справа до x≈156, снизу до y≈231).
+ * Маршрут ленты в координатах обложки (обложка 150×225, страницы справа до x≈156, снизу до y≈222).
  * Лента крепится слева, у корешка: арка выходит из-под верхнего края обложки и уходит в страницы.
  * Хвост выходит между страницами снизу, сверху или сбоку и заканчивается бахромой.
  */
@@ -146,7 +146,8 @@ class RibbonRoute(
                     val sh = SHAPES[rnd.nextInt(SHAPES.size)]
                     val root = r(40f, 128f)
                     val dir = if (rnd.nextBoolean()) 1f else -1f
-                    val y0 = if (kind == TailKind.DOWN) 228.6f else 2f
+                    // Начало ленты скрыто под крышкой даже при выходе под углом.
+                    val y0 = if (kind == TailKind.DOWN) 221f else 2f
                     val sy = if (kind == TailKind.DOWN) 1f else -1f
                     Array(4) { k -> PointF(root + dir * sh[2 * k] * len, y0 + sy * sh[2 * k + 1] * len) }
                 }

@@ -3,6 +3,9 @@ package com.readingtracker.ui.home
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -110,10 +113,10 @@ class BookCoverView @JvmOverloads constructor(
             listOf(Slot(30f, 0f, 4f, 0.84f, listOf(TailKind.UP)), Slot(0f, 40f, -3f, 0.80f, listOf(TailKind.DOWN))),
             Slot(14f, 22f, 0f, 0.82f, listOf(TailKind.DOWN, TailKind.UP, TailKind.SIDE))
         ),
-        // Башня: нижние выглядывают сверху
+        // Башня: поворот в разные стороны открывает уголки сверху и снизу
         Template(
-            listOf(Slot(4f, 0f, -2f, 0.83f, listOf(TailKind.UP)), Slot(20f, 12f, 3f, 0.80f, listOf(TailKind.UP, TailKind.SIDE))),
-            Slot(8f, 28f, 0f, 0.82f, listOf(TailKind.DOWN, TailKind.SIDE))
+            listOf(Slot(-1f, 19f, -7.5f, 0.89f, listOf(TailKind.UP)), Slot(25f, 7f, 6.8f, 0.87f, listOf(TailKind.UP, TailKind.SIDE))),
+            Slot(12f, 20f, 0f, 0.82f, listOf(TailKind.DOWN, TailKind.SIDE))
         ),
         // Развал: нижние разъехались в стороны
         Template(
@@ -147,11 +150,25 @@ class BookCoverView @JvmOverloads constructor(
         val order = items.reversed()
         placed = slots.mapIndexed { i, s ->
             val isTop = i == slots.size - 1
-            Placed(
-                order[i], s.x + j(3f), s.y + j(3f), s.rot + (if (isTop) j(0.8f) else j(1.5f)), s.s,
-                if (isTop) R.color.rt_cover else covers[i % covers.size],
-                RibbonRoute.random(rnd, kinds[i])
-            )
+            // Оставляем место для выступающих уголков даже при крайнем смещении.
+            var x = (s.x + j(3f)).coerceIn(-2f, 38f)
+            var y = s.y + j(3f)
+            val rot = s.rot + (if (isTop) j(0.8f) else j(1.5f))
+            val route = RibbonRoute.random(rnd, kinds[i])
+            // Если бахрома заходит на соседний вид, сдвигаем книгу вместе с лентой.
+            val tip = route.tail.last()
+            val end = floatArrayOf(tip.x, tip.y)
+            Matrix(projection).apply {
+                preTranslate(x, y)
+                preRotate(rot)
+                preScale(s.s, s.s)
+                mapPoints(end)
+            }
+            val margin = 10f
+            x -= (OX + end[0] + margin - W).coerceAtLeast(0f)
+            y += (margin - OY - end[1]).coerceAtLeast(0f)
+            Placed(order[i], x, y, rot, s.s,
+                if (isTop) R.color.rt_cover else covers[i % covers.size], route)
         }
     }
 
@@ -191,11 +208,20 @@ class BookCoverView @JvmOverloads constructor(
         return fitText(text, titlePaint, 19, 12, available, 1.10f)
     }
 
+    // Одинаковая перспектива для всей стопки, включая ляссе и манжетку.
+    private val projection = Matrix().apply {
+        setPolyToPoly(
+            floatArrayOf(0f, 0f, 160f, 0f, 160f, 235f, 0f, 235f), 0,
+            floatArrayOf(-2f, 3f, 162f, 0f, 156f, 233f, 3f, 236f), 0, 4
+        )
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.save()
         canvas.scale(d, d)
         canvas.translate(OX, OY)
+        canvas.concat(projection)
         if (placed.isEmpty()) {
             drawBook(canvas, null, R.color.rt_cover, null, true)
         } else {
@@ -211,57 +237,132 @@ class BookCoverView @JvmOverloads constructor(
         canvas.restore()
     }
 
-    /** Одна книга в своих координатах: обложка 150×225 в точке (0, 0). */
+    // Верхний обрез в плане. Один контур соединяет крышки внутренними краями
+    // с дугой корешка. Тёмный просвет отделяет отстав от бумажного блока.
+    private val well = Path().apply {
+        moveTo(0f, -1.45f)
+        cubicTo(-3.3f, -2.05f, -3.3f, -8.95f, 0f, -9.55f)
+        lineTo(5f, -9.55f)
+        lineTo(5f, -1.45f)
+        close()
+    }
+    private val pageBlock = Path().apply {
+        moveTo(1.35f, -1.55f)
+        cubicTo(-0.95f, -2.4f, -0.95f, -8.6f, 1.35f, -9.45f)
+        lineTo(146.1f, -9.45f)
+        lineTo(146.1f, -1.55f)
+        close()
+    }
+    private val binding = Path().apply {
+        moveTo(147f, 0f)
+        lineTo(0.5f, 0f)
+        quadTo(0f, 0f, 0f, -0.5f)
+        lineTo(0f, -1.05f)
+        cubicTo(-3.9f, -1.6f, -3.9f, -9.4f, 0f, -9.95f)
+        lineTo(0f, -10.5f)
+        quadTo(0f, -11f, 0.5f, -11f)
+        lineTo(146.5f, -11f)
+        quadTo(148.5f, -11f, 148.5f, -9.55f)
+        lineTo(0.95f, -9.55f)
+        lineTo(0.95f, -8.92f)
+        cubicTo(-2.68f, -8.65f, -2.68f, -2.35f, 0.95f, -2.08f)
+        lineTo(0.95f, -1.45f)
+        lineTo(148.5f, -1.45f)
+        quadTo(148.5f, 0f, 147f, 0f)
+        close()
+    }
+    private val frontCover = Path().apply {
+        addRoundRect(RectF(0.75f, 0.75f, 149.25f, 224.25f),
+            floatArrayOf(1.15f, 1.15f, 3f, 3f, 3f, 3f, 1.15f, 1.15f), Path.Direction.CW)
+    }
+    private val joint = Path().apply {
+        moveTo(0.25f, -0.92f)
+        lineTo(2.5f, -0.45f)
+        lineTo(2.5f, 4f)
+        lineTo(0.25f, 4f)
+        close()
+    }
+    private val spineShade = LinearGradient(
+        1f, 0f, 10f, 0f, intArrayOf(0x220C092E, 0x06FFFFFF, 0x100C092E),
+        null, Shader.TileMode.CLAMP
+    )
+    private val pageSide = Path().apply {
+        moveTo(PAGE_RIGHT, INSET)
+        lineTo(PAGE_RIGHT + DEPTH_X, INSET - DEPTH_Y)
+        lineTo(PAGE_RIGHT + DEPTH_X, PAGE_BOTTOM - DEPTH_Y)
+        lineTo(PAGE_RIGHT, PAGE_BOTTOM)
+        close()
+    }
+
+    private fun drawHead(canvas: Canvas, board: Int) {
+        val ink = col(R.color.rt_cover_stroke)
+        val paper = col(R.color.rt_pages)
+        fun shape(path: Path, color: Int, width: Float) {
+            fill.color = color
+            canvas.drawPath(path, fill)
+            stroke.strokeWidth = width
+            stroke.color = ink
+            stroke.strokeJoin = Paint.Join.ROUND
+            canvas.drawPath(path, stroke)
+        }
+        fill.color = RtColors.mix(ink, paper, 0.22f)
+        canvas.drawPath(well, fill)
+        shape(pageBlock, paper, 0.48f)
+        stroke.color = col(R.color.rt_page_line)
+        stroke.strokeWidth = 0.42f
+        for (i in 1..4) {
+            val t = i / 5f
+            val y = -1.55f - 7.9f * t
+            canvas.drawLine(0.05f + 3.8f * (t - 0.5f) * (t - 0.5f), y, 146.1f, y, stroke)
+        }
+        shape(binding, RtColors.mix(board, ink, 0.12f), 0.47f)
+    }
+
     private fun drawBook(canvas: Canvas, item: Item?, coverRes: Int, route: RibbonRoute?, isTop: Boolean) {
-        // Задняя крышка
-        fill.color = col(R.color.rt_board)
-        val back = RectF(9f, 8.1f, 159f, 233.1f)
-        canvas.drawRoundRect(back, 1.5f, 1.5f, fill)
-        stroke.color = col(R.color.rt_cover_stroke); stroke.strokeWidth = 1.3f
-        canvas.drawRoundRect(back, 1.5f, 1.5f, stroke)
+        val edge = col(R.color.rt_cover_stroke)
+        val paper = col(R.color.rt_pages)
+        val board = col(coverRes)
+        fill.color = RtColors.mix(board, edge, 0.12f)
+        stroke.color = edge
+        stroke.strokeWidth = 1f
+        canvas.drawRoundRect(8.7f, -6.8f, 157.5f, 216.75f, 3f, 3f, fill)
+        canvas.drawRoundRect(8.7f, -6.8f, 157.5f, 216.75f, 3f, 3f, stroke)
 
-        // Блок страниц: справа и снизу, углы прямые
-        fill.color = col(R.color.rt_pages)
-        val pages = Path().apply {
-            moveTo(148f, 2.4f); lineTo(156f, 9.6f); lineTo(156f, 230.6f)
-            lineTo(8.5f, 230.6f); lineTo(0.5f, 223.4f); lineTo(148f, 223.4f); close()
+        // Крышки выступают за прямоугольный обрез страниц.
+        fill.color = RtColors.mix(paper, edge, 0.10f)
+        canvas.drawPath(pageSide, fill)
+        stroke.strokeWidth = 0.85f
+        canvas.drawPath(pageSide, stroke)
+        stroke.color = col(R.color.rt_page_line)
+        stroke.strokeWidth = 0.43f
+        for (i in 1..4) {
+            val x = PAGE_RIGHT + i * DEPTH_X / 5f
+            val dy = i * DEPTH_Y / 5f
+            canvas.drawLine(x, INSET - dy, x, PAGE_BOTTOM - dy, stroke)
         }
-        canvas.drawPath(pages, fill)
-        val ts = floatArrayOf(0.6f, 1.8f, 3.0f, 4.2f, 5.4f, 6.6f, 7.8f)
-        for ((i, t) in ts.withIndex()) {
-            val last = i == ts.size - 1
-            stroke.color = col(if (last) R.color.rt_cover_stroke else R.color.rt_page_line)
-            stroke.strokeWidth = if (last) 0.9f else 0.6f
-            val p = Path().apply {
-                moveTo(148f + t, 2f + 0.9f * t); lineTo(148f + t, 223f + 0.9f * t); lineTo(0.5f + t, 223f + 0.9f * t)
-            }
-            canvas.drawPath(p, stroke)
-        }
-
-        // Торец корешка снизу слева: скрепляет обе крышки
-        val spine = Path().apply {
-            moveTo(0.8f, 222.5f)
-            cubicTo(-1.6f, 226.5f, 1.2f, 231.6f, 9.5f, 233.1f)
-            lineTo(11.5f, 230.4f)
-            cubicTo(6f, 229.4f, 3.4f, 227.4f, 3.2f, 222.5f)
-            close()
-        }
-        fill.color = col(R.color.rt_spine); canvas.drawPath(spine, fill)
-        stroke.color = col(R.color.rt_cover_stroke); stroke.strokeWidth = 1.1f; stroke.strokeJoin = Paint.Join.ROUND
-        canvas.drawPath(spine, stroke)
+        fill.color = edge
+        canvas.drawPath(joint, fill)
+        canvas.save()
+        canvas.translate(0.75f, 0.75f)
+        canvas.skew(-DEPTH_X / DEPTH_Y, 0f)
+        canvas.scale(1f, DEPTH_Y / 11f)
+        drawHead(canvas, board)
+        canvas.restore()
 
         // Ляссе: под обложкой сверху, между страницами снизу, сверху или сбоку
         if (item != null && route != null) RibbonPainter(item.palette, item.pattern).draw(canvas, route)
 
         // Обложка
-        val cover = RectF(0.75f, 0.75f, 149.25f, 224.25f)
-        val coverColor = col(coverRes)
-        fill.color = coverColor; canvas.drawRoundRect(cover, 3f, 3f, fill)
+        val coverColor = RtColors.withAlpha(board, 1f)
+        fill.color = coverColor; canvas.drawPath(frontCover, fill)
         stroke.color = col(R.color.rt_cover_stroke); stroke.strokeWidth = 1.5f
-        canvas.drawRoundRect(cover, 3f, 3f, stroke)
+        canvas.drawPath(frontCover, stroke)
         fill.color = if (coverRes == R.color.rt_cover) col(R.color.rt_cover_hinge)
             else RtColors.withAlpha(if (RtColors.luminance(coverColor) < 0.25) Color.WHITE else Color.BLACK, 0.16f)
         canvas.drawRect(10f, 1.5f, 11f, 223.5f, fill)
+        fill.shader = spineShade
+        canvas.drawRect(1.5f, 1.5f, 10f, 223.5f, fill)
+        fill.shader = null
 
         if (!isTop) return
 
@@ -295,7 +396,7 @@ class BookCoverView @JvmOverloads constructor(
         canvas.drawRect(-2f, top + 0.5f, 150.5f, bottom - 0.5f, stroke)
         // Загиб справа
         val fold = Path().apply {
-            moveTo(150.5f, top); lineTo(152.4f, top + 1.7f); lineTo(152.4f, bottom + 1.7f); lineTo(150.5f, bottom); close()
+            moveTo(150.5f, top); lineTo(152.4f, top - 1.7f); lineTo(152.4f, bottom - 1.7f); lineTo(150.5f, bottom); close()
         }
         fill.color = col(R.color.rt_band_fold); canvas.drawPath(fold, fill)
         stroke.strokeWidth = 0.8f; canvas.drawPath(fold, stroke)
@@ -323,6 +424,12 @@ class BookCoverView @JvmOverloads constructor(
     }
 
     companion object {
+        private const val DEPTH_X = 8.2f
+        private const val DEPTH_Y = 7.6f
+        private const val INSET = 2.7f
+        private const val PAGE_RIGHT = 150f - INSET
+        private const val PAGE_BOTTOM = 225f - INSET
+
         /** Сдвиг стопки внутри вида: слева запас под торец корешка, сверху — под арки и хвосты ляссе. */
         const val OX = 6f
         const val OY = 30f
