@@ -124,8 +124,13 @@ object QuoteText {
 
     /** Начало цитаты: к началу предложения; если уже там — к началу предыдущего. */
     fun startPlusSentence(p: String, s: Int): Int {
-        val w = firstWord(p, s)
-        var k = if (sentenceStartAt(p, w)) w - 1 else w
+        val w = leadIn(p, firstWord(p, s))
+        var k = w
+        if (sentenceStartAt(p, w)) {
+            k--
+            // Пропускаем весь разделитель абзацев, иначе вернём ту же границу.
+            while (k > 0 && p[k].isWhitespace()) k--
+        }
         while (k > 0 && !sentenceStartAt(p, k)) k--
         if (k < 0) k = 0
         return leadIn(p, firstWord(p, k))

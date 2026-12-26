@@ -25,6 +25,7 @@ import com.readingtracker.data.Quote
 import com.readingtracker.diag.Diag
 import com.readingtracker.service.QuoteCatcher
 import com.readingtracker.service.QuoteText
+import com.readingtracker.service.SvetPages
 import com.readingtracker.service.ReadingTrackerService
 import com.readingtracker.ui.RtTheme
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,7 @@ import kotlinx.coroutines.withContext
  * двигаются кнопками: начало и конец — на слово или до границы предложения («фраза»), туда и обратно.
  * «вся страница» — вся видимая страница.
  *
+ * В «Свете» цитата собирается внутри окна через SvetEditor. В остальных читалках
  * «длинная» — цитата на несколько страниц: окно сворачивается в полоску у края, страницы листаешь
  * сама, «↓ в конец» / «↑ в начало» добавляют видимую страницу. Новое «Копировать» в это время
  * дописывается к той же цитате (в AlReader страница трекеру не видна — только так).
@@ -102,7 +104,7 @@ object QuoteOverlay {
     /** Свёрнуто в полоску «длинная цитата»: новое «Копировать» дописывается. */
     val isCollecting get() = current != null && strip
 
-    fun show(ctx: Context, pkg: String, text: String, pageParas: List<String>) {
+    internal fun show(ctx: Context, pkg: String, text: String, pageParas: List<String>, pages: SvetPages? = null) {
         scope.launch {
             val db = AppDatabase.getInstance(ctx)
             val (list, id, tags) = withContext(Dispatchers.IO) {
@@ -131,7 +133,7 @@ object QuoteOverlay {
             strip = false; pagesAdded = 0; previous = null
             seenPages.clear()
             if (page.isNotBlank()) seenPages.add(page)
-            buildCard(ctx)
+            buildCard(ctx,pages)
         }
     }
 
@@ -260,7 +262,8 @@ object QuoteOverlay {
 
     // ── Окно целиком ──────────────────────────────────────────────────────────
 
-    private fun buildCard(ctx: Context) {
+    private fun buildCard(ctx: Context, pages: SvetPages? = null) {
+        val svet = QuoteCatcher.names[pkg] == "Свет"
         hide()
         strip = false
         val d = ctx.resources.displayMetrics.density
@@ -328,11 +331,13 @@ object QuoteOverlay {
         card.addView(bookView)
 
         // Текст цитаты
-        val etText = field("текст цитаты", multi = true).apply { setText(quoteNow()) }
+        val editor = if (svet) SvetEditor(ctx,quoteNow(),pages,p.ink,p.ink2,p.accent,p.line) else null
+        val etText = editor?.field ?: field("текст цитаты", multi = true).apply { setText(quoteNow()) }
         card.addView(etText, LinearLayout.LayoutParams(-1, -2))
+        if (editor != null) card.addView(editor.controls)
 
         // Границы цитаты по тексту страницы
-        if (page.isNotEmpty()) {
+        if (!svet && page.isNotEmpty()) {
             fun step(op: () -> Unit) {
                 if (!sync(etText.text.toString())) {
                     toast(ctx, "Текст правлен руками, на странице его не найти — кнопки тут не помогут")
@@ -369,56 +374,69 @@ object QuoteOverlay {
 
         // «вся страница» и «длинная»
         val links = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        if (page.length > quoteNow().length + 20) {
-            links.addView(label("вся страница", 13f, p.accent).apply {
-                setPadding(0, px(8f), px(18f), px(2f))
-                setOnClickListener { s = 0; e = page.length; etText.setText(page); etText.setSelection(0) }
-            })
-        }
-        links.addView(label("длинная: ещё страницы", 13f, p.accent).apply {
-            setPadding(0, px(8f), 0, px(2f))
-            setOnClickListener {
-                val typed = etText.text.toString()
-                if (typed != quoteNow()) {
-                    // Нечёткий поиск на странице может отменить правку кавычек, «ё» или пробелов.
-                    freeText = typed
-                    s = -1; e = -1
-                }
-                tagsText = currentTags?.text?.toString() ?: tagsText
-                hideKeyboard(ctx, etText)
-                buildStrip(ctx)
+        if (!svet) {
+            if (page.length > quoteNow().length + 20) {
+                links.addView(label("вся страница", 13f, p.accent).apply {
+                    setPadding(0, px(8f), px(18f), px(2f))
+                    setOnClickListener { s = 0; e = page.length; etText.setText(page); etText.setSelection(0) }
+                })
             }
-        })
-        card.addView(links)
+            links.addView(label("длинная: ещё страницы", 13f, p.accent).apply {
+                setPadding(0, px(8f), 0, px(2f))
+                setOnClickListener {
+                    val typed = etText.text.toString()
+                    if (typed != quoteNow()) {
+                        // Нечёткий поиск на странице может отменить правку кавычек, «ё» или пробелов.
+                        freeText = typed
+                        s = -1; e = -1
+                    }
+                    tagsText = currentTags?.text?.toString() ?: tagsText
+                    hideKeyboard(ctx, etText)
+                    buildStrip(ctx)
+                }
+            })
+            card.addView(links)
+        }
         card.addView(button("Маркировать", false).apply {
-            setOnClickListener { com.readingtracker.ui.quotes.QuoteTools.mark(etText) }
+            setOnClickListener {
+                if (editor == null) com.readingtracker.ui.quotes.QuoteTools.mark(etText)
+                else if (!editor.busy) editor.mark()
+            }
         })
 
         // Теги
         val etTags = field("теги через пробел", multi = false).apply { setText(tagsText) }
         bookView.isEnabled = previous == null
-        val join = button(if (previous == null) "Продолжить предыдущую" else "Продолжаешь предыдущую цитату", false)
+        val join = button(when {
+            previous != null -> "Продолжаешь предыдущую цитату"
+            svet -> "Присоединить к последней сохранённой цитате"
+            else -> "Продолжить предыдущую"
+        }, false)
         join.isEnabled = previous == null
         join.setOnClickListener {
             val id = bookId ?: return@setOnClickListener
             scope.launch {
                 val last = AppDatabase.getInstance(ctx).quoteDao().forBook(id)
                     .maxWithOrNull(compareBy<Quote> { it.createdAt }.thenBy { it.id })
-                if (!join.isAttachedToWindow || bookId != id || previous != null) return@launch
+                if (editor?.busy == true || !join.isAttachedToWindow || bookId != id || previous != null) return@launch
                 if (last == null) { toast(ctx,"У этой книги ещё нет цитат"); return@launch }
                 previous = last
                 bookView.isEnabled = false
                 join.isEnabled = false
                 join.text = "Продолжаешь предыдущую цитату"
-                val combined = last.text.trimEnd() + "\n\n" + etText.text.toString().trimStart()
-                etText.setText(combined)
-                etText.setSelection(last.text.trimEnd().length)
+                val combined = last.text.trimEnd() + "\n\n" + (editor?.selected ?: etText.text.toString().trimStart())
+                if (editor != null) editor.replace(combined,last.text.trimEnd().length)
+                else {
+                    etText.setText(combined)
+                    etText.setSelection(last.text.trimEnd().length)
+                }
                 etTags.setText((Quote.splitTags(last.tags) + Quote.parseTags(etTags.text.toString())).distinct().joinToString(" "))
                 s = -1; e = -1; freeText = combined; page = ""
                 links.getChildAt(0)?.takeIf { links.childCount > 1 }?.visibility = View.GONE
             }
         }
-        card.addView(join)
+        if (svet) card.addView(join,LinearLayout.LayoutParams(-1,-2).apply { topMargin = px(6f) })
+        else card.addView(join)
         currentTags = etTags
         card.addView(etTags, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8f) })
         if (recentTags.isNotEmpty()) {
@@ -453,7 +471,8 @@ object QuoteOverlay {
         fun closeAll() { hideKeyboard(ctx, etText); hide(); currentTags = null }
         fun store(draft: Boolean) {
             val id = bookId
-            val q = etText.text.toString().trim()
+            if (editor?.busy == true) { toast(ctx,"Дождись перелистывания"); return }
+            val q = editor?.selected ?: etText.text.toString().trim()
             if (id == null) { toast(ctx, "Выбери книгу"); return }
             if (q.isEmpty()) { toast(ctx, "Цитата пустая"); return }
             val tags = Quote.joinTags(Quote.parseTags(etTags.text.toString()))
@@ -485,7 +504,7 @@ object QuoteOverlay {
         val holder = object : LinearLayout(ctx) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val available = MeasureSpec.getSize(heightMeasureSpec)
-                val expand = resources.configuration.fontScale >= 1.2f ||
+                val expand = svet || resources.configuration.fontScale >= 1.2f ||
                     available < px(560f) || etText.length() > 350 || pagesAdded > 0
                 val limit = if (expand) available else minOf(available, (resources.displayMetrics.heightPixels * 0.9f).toInt())
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, if (expand) MeasureSpec.EXACTLY else MeasureSpec.AT_MOST))
@@ -501,7 +520,9 @@ object QuoteOverlay {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            if (svet && ctx is android.accessibilityservice.AccessibilityService)
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -512,6 +533,13 @@ object QuoteOverlay {
         try {
             (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(holder, params)
             current = holder
+            if (svet) holder.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {}
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (current === v) current = null
+                    if (currentTags === etTags) currentTags = null
+                }
+            })
         } catch (ex: Exception) {
             Diag.set(ctx, Diag.ERROR, "${Diag.time()} цитата, окно: $ex")
         }

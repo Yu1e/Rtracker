@@ -76,7 +76,7 @@ object QuoteCatcher {
 
     // Снимаем только реальное выделение. Глобальный «Назад» может закрыть книгу.
     private fun collapse(pkg: String) {
-        if (names[pkg] !in setOf("Свет","AlReader")) return
+        if (names[pkg] != "AlReader") return
         val svc = serviceRef?.get() ?: return
         fun visit(node: AccessibilityNodeInfo, level: Int): Boolean {
             if (level > 35) return false
@@ -122,18 +122,64 @@ object QuoteCatcher {
     }
 
     private var exact: String? = null
-    private var pageCheck: Runnable? = null
-    private fun afterTurn(pkg: String) {
-        pageCheck?.let { handler.removeCallbacks(it) }
-        val check = Runnable {
-            if (!QuoteOverlay.collectingFor(pkg) || scanPkg != pkg) return@Runnable
-            val view = serviceRef?.get() ?: return@Runnable
-            if (!Prefs.quotes(view) || view.rootInActiveWindow?.packageName?.toString() != pkg) return@Runnable
-            val page = pageParagraphs(pkg)
-            if (QuoteText.usablePage(page)) QuoteOverlay.appendVisiblePage(pkg, page)
+    private var svetPending = false
+    private var svetOpened = 0L
+
+    private fun svetEvent(service: AccessibilityService, pkg: String, event: AccessibilityEvent) {
+        val type = event.eventType
+        val now = android.os.SystemClock.uptimeMillis()
+        val manual = type == AccessibilityEvent.TYPE_VIEW_CLICKED &&
+            (event.text + listOfNotNull(event.contentDescription)).any {
+                it.toString().trim().let { word -> word.equals("Копировать",true) || word.equals("Copy",true) }
+            }
+        if (!manual && !Prefs.forcedQuotes(service)) return
+        if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED && event.source?.isEditable == true) return
+        val explicit = type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ||
+            (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED &&
+                event.fromIndex >= 0 && event.toIndex >= 0 && event.fromIndex != event.toIndex)
+        if (!explicit && !manual && type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            type != AccessibilityEvent.TYPE_WINDOWS_CHANGED && type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) return
+        if (svetPending || (svetOpened != 0L && now - svetOpened < 900)) return
+        if (!manual && !explicit) {
+            if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && now - scanAt < 150) return
+            scanAt = now
+            val menu = scanMenu(service,pkg)
+            if (menu.copy == null && menu.overflow == null) { forcedDone = false; return }
+            if (forcedDone) return
         }
-        pageCheck = check
-        handler.postDelayed(check, 550)
+        // Не нажимаем «Ещё» и «Копировать» во время выделения в WebView.
+        val reader = SvetReader(service,pkg)
+        svetPending = true
+        var attempts = 0
+        val open = object : Runnable {
+            override fun run() {
+                svetPending = false
+                if (scanPkg != pkg || !Prefs.quotes(service) || QuoteOverlay.isOpen ||
+                    (!manual && !Prefs.forcedQuotes(service))) return
+                val frame = reader.read()
+                val paras = frame?.body?.split("\n\n").orEmpty()
+                if (frame != null) {
+                    forcedDone = true
+                    svetOpened = android.os.SystemClock.uptimeMillis()
+                    val text = frame.body
+                    reader.log("открыта страница ${frame.number}, ${text.length} знаков")
+                    QuoteOverlay.show(service,pkg,text,paras,reader.session(frame))
+                } else if (++attempts < 3) {
+                    svetPending = true
+                    handler.postDelayed(this,180)
+                } else if (manual) {
+                    pageParas = emptyList()
+                    exact = null
+                    probeAt = System.currentTimeMillis()
+                    probe(service.applicationContext,pkg)
+                } else if (!forcedDone) {
+                    forcedDone = true
+                    android.widget.Toast.makeText(service,"Страница недоступна. Скопируй фрагмент вручную",
+                        android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        handler.postDelayed(open, if (manual) 350L else 120L)
     }
 
     fun onEvent(service: AccessibilityService, pkg: String, event: AccessibilityEvent) {
@@ -141,9 +187,6 @@ object QuoteCatcher {
         if (!Prefs.quotes(service)) return
         if (QuoteOverlay.isOpen && !QuoteOverlay.isCollecting) return
         if (QuoteOverlay.isCollecting && !QuoteOverlay.collectingFor(pkg)) return
-        if (QuoteOverlay.collectingFor(pkg) && names[pkg] == "Свет" &&
-            event.eventType in listOf(AccessibilityEvent.TYPE_VIEW_SCROLLED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED))
-            afterTurn(pkg)
         if (scanPkg != pkg) {
             scanPkg = pkg
             exact = null
@@ -154,6 +197,7 @@ object QuoteCatcher {
             scanAt = 0L
         }
         serviceRef = java.lang.ref.WeakReference(service)
+        if (names[pkg] == "Свет") return svetEvent(service,pkg,event)
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
@@ -261,15 +305,7 @@ object QuoteCatcher {
         handler.postDelayed({
             if (scanPkg != pkg || probeAt != now || !Prefs.quotes(service) ||
                 (QuoteOverlay.isOpen && !QuoteOverlay.isCollecting)) return@postDelayed
-            val page = pageParas
-            if (names[pkg] == "Свет" && QuoteText.usablePage(page)) {
-                collapse(pkg)
-                val text = QuoteText.cleanPage(page, false)
-                pageParas = emptyList()
-                log(service, pkg, "открываю страницу, ${text.length} знаков")
-                if (QuoteOverlay.isCollecting) QuoteOverlay.appendVisiblePage(pkg, page)
-                else QuoteOverlay.show(service.applicationContext, pkg, text, page)
-            } else probe(service.applicationContext, pkg)
+            probe(service.applicationContext, pkg)
         }, 450)
         // Открытое окно цитаты может скрыть событие закрытия меню.
         handler.postDelayed({
@@ -356,7 +392,7 @@ object QuoteCatcher {
      * Подписи кнопок читалки (узлы с id приложения) не берутся, если это не длинный текст (у ЛитРес
      * страница целиком лежит в описании одного узла).
      */
-    private fun visibleText(service: AccessibilityService, pkg: String): List<String> {
+    internal fun visibleText(service: AccessibilityService, pkg: String, source: List<AccessibilityNodeInfo> = roots(service,pkg)): List<String> {
         val dm = service.resources.displayMetrics
         val screen = android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels)
         val frags = mutableListOf<String>()
@@ -385,7 +421,7 @@ object QuoteCatcher {
             }
             for (k in 0 until n.childCount) walk(n.getChild(k) ?: continue, depth + 1)
         }
-        for (r in roots(service, pkg)) walk(r, 0)
+        for (r in source) walk(r, 0)
 
         val paras = mutableListOf<StringBuilder>()
         for (raw in frags) {
@@ -437,14 +473,6 @@ object QuoteCatcher {
         if (probing || scanPkg != pkg || !Prefs.quotes(ctx) ||
             (QuoteOverlay.isOpen && !QuoteOverlay.isCollecting)) return
         val requestedAt = probeAt
-        if (names[pkg] == "Свет" && QuoteText.usablePage(pageParas) && Settings.canDrawOverlays(ctx)) {
-            val page = pageParas
-            pageParas = emptyList()
-            collapse(pkg)
-            if (QuoteOverlay.isCollecting) QuoteOverlay.appendVisiblePage(pkg, page)
-            else QuoteOverlay.show(ctx,pkg,QuoteText.cleanPage(page,false),page)
-            return
-        }
         if (!Settings.canDrawOverlays(ctx)) {
             Diag.set(ctx, Diag.ERROR, "${Diag.time()} цитата: нет разрешения на окна поверх")
             log(ctx, pkg, "нет разрешения на окна поверх других приложений")

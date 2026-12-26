@@ -128,7 +128,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:textSize="14sp"
-            android:text="форсированные цитаты: выделяешь текст — трекер сам нажимает «Копировать» и сразу открывает окно цитаты" />
+            android:text="форсированные цитаты: в «Свете» при начале выделения открывается вся страница, в остальных читалках трекер сам нажимает «Копировать»" />
 
         <!-- Резервная копия -->
         <TextView style="@style/SettingsSection" android:text="резервная копия" />
