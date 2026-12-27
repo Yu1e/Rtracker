@@ -13,6 +13,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.widget.doOnTextChanged
+import androidx.core.view.doOnPreDraw
+import com.readingtracker.diag.ScoutLog
 import com.readingtracker.service.SvetPages
 import com.readingtracker.service.SvetQuote
 import com.readingtracker.service.SvetQuote.Step
@@ -20,11 +22,13 @@ import kotlinx.coroutines.*
 
 /** Поле хранит контекст. Сохраняется только подсвеченный отрезок. */
 internal class SvetEditor(private val ctx: Context, initial: String, private val pages: SvetPages?,
-                          ink: Int, private val muted: Int, private val accent: Int, private val line: Int) {
+                          ink: Int, private val muted: Int, private val accent: Int, private val line: Int, range: IntRange? = null) {
     private val d = ctx.resources.displayMetrics.density
     private fun px(n: Int) = (d*n).toInt()
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
-    private var model = SvetQuote(initial)
+    private var model = SvetQuote(initial).apply {
+        if (range == null) select(0,0) else select(range.first,range.last+1)
+    }
     val selected get() = model.selected
     var busy = false
         private set
@@ -38,8 +42,8 @@ internal class SvetEditor(private val ctx: Context, initial: String, private val
     val field: EditText = object : EditText(ctx) {
         override fun onSelectionChanged(a: Int, b: Int) {
             super.onSelectionChanged(a,b)
-            if (!internalChange && !busy && a >= 0 && b >= 0 && a != b && length() == model.text.length) {
-                model.select(a,b)
+            if (!internalChange && !busy && a >= 0 && b >= 0 && length() == model.text.length) {
+                if (a == b) model.placeCursor(a) else model.select(a,b)
                 paintRange()
             }
         }
@@ -53,7 +57,7 @@ internal class SvetEditor(private val ctx: Context, initial: String, private val
         isVerticalScrollBarEnabled = true
         setHeight((resources.displayMetrics.heightPixels * .34f).toInt().coerceAtLeast(px(116)))
         setText(initial)
-        setSelection(0)
+        setSelection(model.start)
         doOnTextChanged { value, at, before, added ->
             if (!internalChange) {
                 model.edit(value.toString(),at,before,added)
@@ -108,6 +112,7 @@ internal class SvetEditor(private val ctx: Context, initial: String, private val
         controls.addView(bottom,LinearLayout.LayoutParams(-1,-2).apply { topMargin = px(6); bottomMargin = px(6) })
         internalChange = false
         paintRange()
+        if (model.start > 0) reveal(model.start)
     }
 
     private fun paintRange(message: String? = null) {
@@ -116,7 +121,7 @@ internal class SvetEditor(private val ctx: Context, initial: String, private val
         if (model.start < model.end) t.setSpan(shade,model.start,model.end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         status.text = message ?: when {
             busy -> "Листаю…"
-            pages == null -> "Номер страницы недоступен"
+            selected.isEmpty() -> "Выдели текст цитаты"
             else -> "Выделено знаков — " + selected.length
         }
         buttons.forEach { (op,v) ->
@@ -152,20 +157,31 @@ internal class SvetEditor(private val ctx: Context, initial: String, private val
         field.setSelection(offset)
         internalChange = false
         paintRange()
-        field.post {
-            val layout = field.layout ?: return@post
-            if (!field.isAttachedToWindow || field.selectionEnd != offset) return@post
+        reveal(offset)
+    }
+
+    private fun reveal(offset: Int) {
+        field.doOnPreDraw {
+            val layout = field.layout ?: return@doOnPreDraw
+            if (!field.isAttachedToWindow || field.selectionEnd != offset) return@doOnPreDraw
             val h = field.height - field.compoundPaddingTop - field.compoundPaddingBottom
-            val y = layout.getLineTop(layout.getLineForOffset(offset)) - h/2
-            field.scrollTo(0,y.coerceIn(0,(layout.height-h).coerceAtLeast(0)))
+            val top = layout.getLineTop(layout.getLineForOffset(offset))
+            val y = (top - h/2).coerceIn(0,(layout.height-h).coerceAtLeast(0))
+            field.scrollTo(0,y)
+            val lineTop = top + field.compoundPaddingTop
+            field.requestRectangleOnScreen(android.graphics.Rect(0,lineTop,field.width,lineTop+field.lineHeight),true)
         }
     }
 
     private fun step(op: Step) {
         if (busy) return
+        fun log(message: String) {
+            runCatching { ScoutLog.append(ctx,"[цитата] Свет: $op, $message, границы ${model.start}–${model.end} из ${model.text.length}") }
+        }
         ctx.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(field.windowToken,0)
         if (!model.needsPage(op)) {
             model.move(op)
+            log("изменено")
             render(if (op.left) model.start else model.end)
             return
         }
@@ -174,12 +190,17 @@ internal class SvetEditor(private val ctx: Context, initial: String, private val
         field.isEnabled = false
         paintRange()
         scope.launch {
-            val fresh = try { source.fetch(op.left,field.rootView) }
+            val ok = try { source.append(op.left,field.rootView) { model.extend(op,it) } }
                 catch (ex: CancellationException) { throw ex }
-                catch (_: Exception) { null }
+                catch (ex: Exception) { log(ex.javaClass.simpleName); false }
             busy = false
             field.isEnabled = true
-            if (fresh != null && model.extend(op,fresh)) render(if (op.left) model.start else model.end)
+            log(if (ok) "добавлено" else "не добавлено")
+            if (ok) render(when {
+                op == Step.PAGE -> model.text.length
+                op.left -> model.start
+                else -> model.end
+            })
             else paintRange("Не удалось добавить страницу. Повтори попытку")
         }
     }

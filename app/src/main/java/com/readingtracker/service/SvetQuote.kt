@@ -22,6 +22,11 @@ internal class SvetQuote(initial: String) {
         end = maxOf(a,b).coerceIn(start,text.length)
     }
 
+    /** Касание задаёт точку отсчёта, но не отменяет уже настроенные границы. */
+    fun placeCursor(offset: Int) {
+        if (start == end) select(offset,offset)
+    }
+
     fun edit(fresh: String, at: Int, removed: Int, added: Int) {
         val delta = added - removed
         val a = when {
@@ -43,8 +48,8 @@ internal class SvetQuote(initial: String) {
 
     private fun next(op: Step) = with(QuoteText) {
         when(op) {
-            Step.EARLIER_SENTENCE -> startPlusSentence(text,start)
-            Step.EARLIER_WORD -> startPlusWord(text,start)
+            Step.EARLIER_SENTENCE -> startPlusSentence(text,start).let { if (it >= start) 0 else it }
+            Step.EARLIER_WORD -> startPlusWord(text,start).let { if (it == start && start > 0) 0 else it }
             Step.DROP_FIRST_WORD -> startMinusWord(text,start,end)
             Step.DROP_FIRST_SENTENCE -> startMinusSentence(text,start,end)
             Step.DROP_LAST_SENTENCE -> endMinusSentence(text,start,end)
@@ -73,6 +78,7 @@ internal class SvetQuote(initial: String) {
         if (fresh.isBlank() || !needsPage(op)) return false
         val left = if (op.left) fresh else text
         val right = if (op.left) text else fresh
+        val empty = start == end
         val merged = QuoteText.merge(left,right,true)
         val combined = if (merged.pageStart == left.length + 2 &&
             left.trimEnd('»','”','"',')',']').lastOrNull() !in listOf('.','!','?','…') &&
@@ -84,7 +90,7 @@ internal class SvetQuote(initial: String) {
         if (shift <= 0) return false
         if (op.left) { start += shift; end += shift }
         text = combined
-        move(op)
+        if (empty && op == Step.PAGE) placeCursor(text.length) else move(op)
         return true
     }
 }

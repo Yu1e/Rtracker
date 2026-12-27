@@ -123,6 +123,7 @@ object QuoteCatcher {
 
     private var exact: String? = null
     private var svetPending = false
+    private var pendingSelection: SvetSelection? = null
     private var svetOpened = 0L
 
     private fun svetEvent(service: AccessibilityService, pkg: String, event: AccessibilityEvent) {
@@ -133,13 +134,26 @@ object QuoteCatcher {
                 it.toString().trim().let { word -> word.equals("Копировать",true) || word.equals("Copy",true) }
             }
         if (!manual && !Prefs.forcedQuotes(service)) return
-        if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED && event.source?.isEditable == true) return
+        if ((type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED ||
+                type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) && event.source?.isEditable == true) return
         val explicit = type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ||
             (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED &&
                 event.fromIndex >= 0 && event.toIndex >= 0 && event.fromIndex != event.toIndex)
         if (!explicit && !manual && type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             type != AccessibilityEvent.TYPE_WINDOWS_CHANGED && type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) return
-        if (svetPending || (svetOpened != 0L && now - svetOpened < 900)) return
+        val mark = if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED && explicit) {
+            val node = event.source
+            if (node?.isPassword == true) return
+            val text = event.text.singleOrNull()?.toString()
+            SvetSelection.from(text,event.fromIndex,event.toIndex) ?:
+                SvetSelection.from(node?.text?.toString(),event.fromIndex,event.toIndex)
+        } else null
+        // Долгое нажатие, меню и фактические границы приходят разными событиями.
+        if (svetPending) {
+            if (mark != null) pendingSelection = mark
+            return
+        }
+        if (svetOpened != 0L && now - svetOpened < 900) return
         if (!manual && !explicit) {
             if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && now - scanAt < 150) return
             scanAt = now
@@ -150,36 +164,54 @@ object QuoteCatcher {
         // Не нажимаем «Ещё» и «Копировать» во время выделения в WebView.
         val reader = SvetReader(service,pkg)
         svetPending = true
+        pendingSelection = mark
+        // Панель выделения может перекрыть дерево книги к моменту отложенного чтения.
+        val beforeMenu = if (explicit) reader.capture(mark) else null
         var attempts = 0
+        fun show(capture: SvetCapture?, copy: String?) {
+            forcedDone = true
+            svetOpened = android.os.SystemClock.uptimeMillis()
+            val page = capture?.page
+            val buffer = page?.body ?: copy ?: run {
+                reader.log("нет страницы и свежего фрагмента")
+                return
+            }
+            val range = capture?.range ?: copy?.let { SvetSelection.from(it,0,it.length)?.locate(buffer) }
+            reader.log("страница ${page?.number}/${page?.total}, ${buffer.length} знаков, выделено ${range?.count() ?: 0}")
+            QuoteOverlay.show(service,pkg,buffer,emptyList(),page?.let(reader::session),range)
+        }
         val open = object : Runnable {
             override fun run() {
                 svetPending = false
+                val hint = pendingSelection
+                pendingSelection = null
                 if (scanPkg != pkg || !Prefs.quotes(service) || QuoteOverlay.isOpen ||
                     (!manual && !Prefs.forcedQuotes(service))) return
-                val frame = reader.read()
-                val paras = frame?.body?.split("\n\n").orEmpty()
-                if (frame != null) {
-                    forcedDone = true
-                    svetOpened = android.os.SystemClock.uptimeMillis()
-                    val text = frame.body
-                    reader.log("открыта страница ${frame.number}, ${text.length} знаков")
-                    QuoteOverlay.show(service,pkg,text,paras,reader.session(frame))
-                } else if (++attempts < 3) {
+                val live = reader.capture(hint)
+                val capture = live ?: beforeMenu?.takeIf {
+                    service.rootInActiveWindow?.packageName?.toString() == pkg &&
+                        service.windows.any { w -> w.id == it.page.window }
+                }?.let { it.copy(range = hint?.locate(it.page.body) ?: it.range) }
+                if ((capture == null || capture.page.number !in 1..capture.page.total) && ++attempts < 5) {
+                    pendingSelection = hint
                     svetPending = true
-                    handler.postDelayed(this,180)
-                } else if (manual) {
-                    pageParas = emptyList()
-                    exact = null
+                    handler.postDelayed(this,160)
+                } else if (manual && capture?.range == null) {
                     probeAt = System.currentTimeMillis()
-                    probe(service.applicationContext,pkg)
+                    probe(service,pkg,svetCopy = { show(capture,it) })
+                } else if (capture != null) {
+                    show(capture,null)
                 } else if (!forcedDone) {
-                    forcedDone = true
-                    android.widget.Toast.makeText(service,"Страница недоступна. Скопируй фрагмент вручную",
-                        android.widget.Toast.LENGTH_SHORT).show()
+                    reader.log("нет видимого текста книги после $attempts попыток")
+                    if (service.rootInActiveWindow?.packageName?.toString() == pkg) {
+                        if (hint != null) show(null,hint.fragment)
+                        else if (explicit) android.widget.Toast.makeText(service,
+                            "Не вижу текст книги. Выдели фрагмент ещё раз",android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
-        handler.postDelayed(open, if (manual) 350L else 120L)
+        handler.postDelayed(open, if (manual) 350L else 200L)
     }
 
     fun onEvent(service: AccessibilityService, pkg: String, event: AccessibilityEvent) {
@@ -392,9 +424,11 @@ object QuoteCatcher {
      * Подписи кнопок читалки (узлы с id приложения) не берутся, если это не длинный текст (у ЛитРес
      * страница целиком лежит в описании одного узла).
      */
-    internal fun visibleText(service: AccessibilityService, pkg: String, source: List<AccessibilityNodeInfo> = roots(service,pkg)): List<String> {
+    internal fun visibleText(service: AccessibilityService, pkg: String, source: List<AccessibilityNodeInfo> = roots(service,pkg),
+                             bounds: android.graphics.Rect? = null,
+                             onSelected: ((AccessibilityNodeInfo,SvetSelection) -> Unit)? = null): List<String> {
         val dm = service.resources.displayMetrics
-        val screen = android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels)
+        val screen = bounds ?: android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels)
         val frags = mutableListOf<String>()
         val svet = names[pkg] == "Свет"
         val headers = mutableSetOf<String>()
@@ -414,7 +448,11 @@ object QuoteCatcher {
                         // В «Свете» сам WebView содержит название книги, текст лежит в дочерних узлах.
                         svet && (native || n.className?.toString() == "android.webkit.WebView" ||
                             n.isClickable && t?.trim() in setOf("Выделить", "Копировать", "Заметка", "Ещё")) -> Unit
-                        t != null && t.isNotBlank() && (!native || t.length >= 40) -> frags += t
+                        t != null && t.isNotBlank() && (!native || t.length >= 40) -> {
+                            frags += t
+                            if (onSelected != null && !n.isEditable && !n.isPassword)
+                                SvetSelection.from(t,n.textSelectionStart,n.textSelectionEnd)?.let { onSelected(n,it) }
+                        }
                         !svet && t.isNullOrBlank() && d != null && d.length >= 40 -> frags += d
                     }
                 }
@@ -469,11 +507,11 @@ object QuoteCatcher {
         handler.postDelayed({ dismiss() },8000)
     }
 
-    private fun probe(ctx: Context, pkg: String, attempt: Int = 0) {
+    private fun probe(ctx: Context, pkg: String, attempt: Int = 0, svetCopy: ((String?) -> Unit)? = null) {
         if (probing || scanPkg != pkg || !Prefs.quotes(ctx) ||
             (QuoteOverlay.isOpen && !QuoteOverlay.isCollecting)) return
         val requestedAt = probeAt
-        if (!Settings.canDrawOverlays(ctx)) {
+        if (svetCopy == null && !Settings.canDrawOverlays(ctx)) {
             Diag.set(ctx, Diag.ERROR, "${Diag.time()} цитата: нет разрешения на окна поверх")
             log(ctx, pkg, "нет разрешения на окна поверх других приложений")
             return
@@ -482,7 +520,8 @@ object QuoteCatcher {
         val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val view = View(ctx)
         val params = WindowManager.LayoutParams(1, 1,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            if (svetCopy != null) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT)
         var done = false
@@ -495,6 +534,10 @@ object QuoteCatcher {
             probing = false
             if (scanPkg != pkg || requestedAt != probeAt || !Prefs.quotes(ctx) ||
                 (QuoteOverlay.isOpen && !QuoteOverlay.isCollecting)) return
+            if (svetCopy != null) {
+                svetCopy(text?.trim()?.takeIf { it.isNotEmpty() })
+                return
+            }
             val t = exact?.trim()?.takeIf { names[pkg] == "Яндекс Книги" && it.length > 1 } ?: text?.trim()
             exact = null
             if ((t == null || t.length < 2 || (t == lastText && System.currentTimeMillis() - lastTextAt < 5000)) &&
@@ -529,6 +572,7 @@ object QuoteCatcher {
             probing = false
             Diag.set(ctx, Diag.ERROR, "${Diag.time()} цитата: $e")
             log(ctx, pkg, "окошко не открылось: $e")
+            svetCopy?.invoke(null)
             return
         }
         // Фокус не пришёл за 1,2 с — пробуем как есть (на старых Android можно и без фокуса)

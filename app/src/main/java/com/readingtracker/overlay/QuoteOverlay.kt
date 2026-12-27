@@ -104,7 +104,7 @@ object QuoteOverlay {
     /** Свёрнуто в полоску «длинная цитата»: новое «Копировать» дописывается. */
     val isCollecting get() = current != null && strip
 
-    internal fun show(ctx: Context, pkg: String, text: String, pageParas: List<String>, pages: SvetPages? = null) {
+    internal fun show(ctx: Context, pkg: String, text: String, pageParas: List<String>, pages: SvetPages? = null, range: IntRange? = null) {
         scope.launch {
             val db = AppDatabase.getInstance(ctx)
             val (list, id, tags) = withContext(Dispatchers.IO) {
@@ -133,7 +133,7 @@ object QuoteOverlay {
             strip = false; pagesAdded = 0; previous = null
             seenPages.clear()
             if (page.isNotBlank()) seenPages.add(page)
-            buildCard(ctx,pages)
+            buildCard(ctx,pages,range)
         }
     }
 
@@ -262,7 +262,7 @@ object QuoteOverlay {
 
     // ── Окно целиком ──────────────────────────────────────────────────────────
 
-    private fun buildCard(ctx: Context, pages: SvetPages? = null) {
+    private fun buildCard(ctx: Context, pages: SvetPages? = null, range: IntRange? = null) {
         val svet = QuoteCatcher.names[pkg] == "Свет"
         hide()
         strip = false
@@ -331,7 +331,7 @@ object QuoteOverlay {
         card.addView(bookView)
 
         // Текст цитаты
-        val editor = if (svet) SvetEditor(ctx,quoteNow(),pages,p.ink,p.ink2,p.accent,p.line) else null
+        val editor = if (svet) SvetEditor(ctx,quoteNow(),pages,p.ink,p.ink2,p.accent,p.line,range) else null
         val etText = editor?.field ?: field("текст цитаты", multi = true).apply { setText(quoteNow()) }
         card.addView(etText, LinearLayout.LayoutParams(-1, -2))
         if (editor != null) card.addView(editor.controls)
@@ -420,6 +420,10 @@ object QuoteOverlay {
                     .maxWithOrNull(compareBy<Quote> { it.createdAt }.thenBy { it.id })
                 if (editor?.busy == true || !join.isAttachedToWindow || bookId != id || previous != null) return@launch
                 if (last == null) { toast(ctx,"У этой книги ещё нет цитат"); return@launch }
+                if (editor != null && editor.selected.isBlank()) {
+                    toast(ctx,"Выдели текст цитаты")
+                    return@launch
+                }
                 previous = last
                 bookView.isEnabled = false
                 join.isEnabled = false
@@ -474,7 +478,7 @@ object QuoteOverlay {
             if (editor?.busy == true) { toast(ctx,"Дождись перелистывания"); return }
             val q = editor?.selected ?: etText.text.toString().trim()
             if (id == null) { toast(ctx, "Выбери книгу"); return }
-            if (q.isEmpty()) { toast(ctx, "Цитата пустая"); return }
+            if (q.isEmpty()) { toast(ctx, if (editor != null) "Выдели текст цитаты" else "Цитата пустая"); return }
             val tags = Quote.joinTags(Quote.parseTags(etTags.text.toString()))
             val target = previous
             save.isEnabled = false

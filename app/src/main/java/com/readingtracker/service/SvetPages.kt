@@ -4,7 +4,6 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
-import android.os.Build
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo as Node
@@ -13,150 +12,129 @@ import com.readingtracker.Prefs
 import com.readingtracker.diag.ScoutLog
 import kotlinx.coroutines.delay
 
-internal data class SvetPage(val window: Int, val title: String, val number: Int, val total: Int, val body: String)
-
-/** Один экземпляр на открытое окно. Не хранит библиотеку или историю чтения. */
-internal class SvetPages(private val first: SvetPage, private val read: () -> SvetPage?,
+internal class SvetPages(private val pager: SvetPager,
                          private val turn: suspend (SvetPage, Boolean, View) -> Boolean) {
-    private val seen = mutableMapOf(first.number to first.body)
-    private var low = first.number
-    private var high = first.number
-    private var pending: Int? = null
-
-    fun canMove(left: Boolean) = if (left) low > 1 else high < first.total
-    private fun sameBook(p: SvetPage) = p.window == first.window && p.total == first.total && p.title == first.title
-
-    // Номер и содержимое WebView меняются не одновременно. Ждём двух одинаковых чтений.
-    private suspend fun awaitPage(number: Int, previous: String): SvetPage? {
-        var last: SvetPage? = null
-        repeat(10) {
-            delay(180)
-            val now = read()
-            if (now != null && !sameBook(now)) return null
-            if (now != null && now.number == number && now.body != previous && now == last) return now
-            last = now
-        }
-        return null
-    }
-
-    suspend fun fetch(left: Boolean, holder: View): String? {
-        if (!canMove(left)) return null
-        val target = if (left) low - 1 else high + 1
-        var here = read() ?: return null
-        if (!sameBook(here)) return null
-        if (here.number == target && pending == target) {
-            here = awaitPage(target,seen.getValue(if (left) low else high)) ?: return null
-        } else {
-            // После расширения начала читалка может быть на предыдущей странице.
-            // Проходим только уже известные страницы, не добавляя их повторно.
-            if (seen[here.number] != here.body) return null
-            while (here.number != target) {
-                val next = here.number + if (left) -1 else 1
-                if (!holder.isAttachedToWindow || !turn(here,left,holder)) return null
-                pending = next
-                here = awaitPage(next,here.body) ?: return null
-                if (next != target && seen[next] != here.body) return null
-            }
-        }
-        seen[target] = here.body
-        pending = null
-        if (left) low = target else high = target
-        return here.body
-    }
+    fun canMove(left: Boolean) = pager.canMove(left)
+    suspend fun append(left: Boolean, holder: View, accept: (String) -> Boolean) =
+        pager.append(left, { page, back -> holder.isAttachedToWindow && turn(page,back,holder) },
+            { holder.isAttachedToWindow && accept(it) })
 }
+
+internal data class SvetCapture(val page: SvetPage, val range: IntRange?)
 
 /** Доступ только к окну книги «Света» на основном экране. */
 internal class SvetReader(private val service: AccessibilityService, private val pkg: String) {
-    private data class Frame(val page: SvetPage, val web: Node)
-    private fun frame(): Frame? {
+    private var initialPage: SvetPage? = null
+    private data class Frame(val capture: SvetCapture, val area: Rect, val selected: Node?)
+
+    private fun frame(hint: SvetSelection? = null): Frame? {
         if (!Prefs.quotes(service) || QuoteCatcher.names[pkg] != "Свет") return null
-        // Системная панель выделения нередко открывается отдельным окном того же приложения.
+        // Панель выделения бывает отдельным окном без корня. Чужое активное приложение
+        // не перекрываем и не листаем, даже если ниже ещё видна книга.
         for (window in service.windows) {
             if (window.type != Window.TYPE_APPLICATION) continue
-            val root = window.root ?: return null
-            if (root.packageName?.toString() != pkg) return null
-            var current = 0
-            var total = 0
-            var book: Node? = null
-            var visited = 0
-            fun find(node: Node, depth: Int) {
-                if (depth > 32 || ++visited > 500) return
-                if (node.className?.toString() == "android.webkit.WebView") {
-                    if (node.isVisibleToUser && book == null) book = node
-                    return
-                }
-                when (node.viewIdResourceName) {
-                    "$pkg:id/current_page_text" -> current = node.text?.toString()?.trim()?.toIntOrNull() ?: 0
-                    "$pkg:id/total_pages_text" -> total = node.text?.toString()?.trim()?.toIntOrNull() ?: 0
-                }
-                for (i in 0 until node.childCount) find(node.getChild(i) ?: continue,depth+1)
+            val root = window.root ?: continue
+            if (root.packageName?.toString() != pkg) {
+                if (window.isActive || window.isFocused) return null
+                continue
             }
-            find(root,0)
-            val web = book ?: continue
-            val title = web.text?.toString()?.trim().orEmpty()
-            val paras = QuoteCatcher.visibleText(service,pkg,listOf(web))
-            val text = QuoteText.cleanPage(QuoteText.withoutHeader(paras,title),false)
-            if (text.isBlank()) return null
-            return Frame(SvetPage(window.id,title,current,total,text),web)
+            inspect(root,window.id,hint)?.let { return it }
         }
-        return null
+        val root = service.rootInActiveWindow ?: return null
+        return if (root.packageName?.toString() == pkg) inspect(root,root.windowId,hint) else null
     }
 
-    fun read() = runCatching { frame()?.page }.getOrNull()
-    fun session(page: SvetPage) = if (page.number in 1..page.total) SvetPages(page,::read,::turn) else null
+    private fun inspect(root: Node, window: Int, hint: SvetSelection?): Frame? {
+        val dm = service.resources.displayMetrics
+        var current = 0
+        var total = 0
+        var title = ""
+        val webs = mutableListOf<Pair<Node,Rect>>()
+        var visited = 0
+        fun find(node: Node, depth: Int) {
+            if (depth > 32 || ++visited > 500) return
+            if (node.className?.toString() == "android.webkit.WebView") {
+                val area = Rect().also { node.getBoundsInScreen(it) }
+                if (area.intersect(0,0,dm.widthPixels,dm.heightPixels) && area.width() >= dm.widthPixels * .5f)
+                    webs += node to area
+                return
+            }
+            when (node.viewIdResourceName?.substringAfter(":id/")) {
+                "current_page_text" -> current = node.text?.toString()?.trim()?.toIntOrNull() ?: current
+                "total_pages_text" -> total = node.text?.toString()?.trim()?.toIntOrNull() ?: total
+                "navigation_textView" -> title = node.text?.toString()?.trim().orEmpty()
+            }
+            for (i in 0 until node.childCount) find(node.getChild(i) ?: continue,depth+1)
+        }
+        find(root,0)
+        // Readium держит в дереве несколько глав, в том числе пустые соседние WebView.
+        val frames = webs.mapNotNull { (web, area) ->
+            val header = web.text?.toString()?.trim().orEmpty()
+            val marks = mutableListOf<Pair<Node,SvetSelection>>()
+            val paras = QuoteCatcher.visibleText(service,pkg,listOf(web),area) { node, mark -> marks += node to mark }
+            val body = QuoteText.cleanPage(QuoteText.withoutHeader(paras,header),false)
+            if (body.isBlank()) return@mapNotNull null
+            val mark = marks.singleOrNull()
+            val range = hint?.locate(body) ?: mark?.second?.locate(body)
+            val page = SvetPage(window,header.ifBlank { title },current,total,body)
+            Frame(SvetCapture(page,range),area,mark?.first)
+        }
+        return frames.maxWithOrNull(compareBy<Frame> { it.capture.page == initialPage }
+            .thenBy { it.capture.range != null }
+            .thenBy { it.selected != null }.thenBy { it.area.width() * it.area.height() })
+    }
 
-    // WebView может принять команду прокрутки, но не перевернуть страницу.
-    // При повторном нажатии с той же позиции пробуем жест.
-    private var lastAction: Pair<SvetPage,Boolean>? = null
+    fun capture(hint: SvetSelection? = null) = runCatching { frame(hint)?.capture }
+        .onFailure { log("чтение страницы: ${it.javaClass.simpleName}") }.getOrNull()
+    fun read() = capture()?.page
+    fun session(page: SvetPage): SvetPages? {
+        if (page.number !in 1..page.total) return null
+        // Когда меню исчезнет, не переключаемся на соседний WebView под тем же номером.
+        initialPage = page
+        return SvetPages(SvetPager(page,::read,{ delay(160) },::log),::turn)
+    }
 
     private suspend fun turn(old: SvetPage, left: Boolean, holder: View): Boolean {
-        val current = frame()?.takeIf { it.page == old } ?: return false
-        var node: Node? = current.web
-        val actions = mutableListOf<Int>()
-        if (Build.VERSION.SDK_INT >= 29) actions += if (left) Node.AccessibilityAction.ACTION_PAGE_LEFT.id
-            else Node.AccessibilityAction.ACTION_PAGE_RIGHT.id
-        actions += if (left) Node.AccessibilityAction.ACTION_SCROLL_LEFT.id else Node.AccessibilityAction.ACTION_SCROLL_RIGHT.id
-        actions += if (left) Node.ACTION_SCROLL_BACKWARD else Node.ACTION_SCROLL_FORWARD
-        // Предпочитаем команды страниц на контейнере книги обычной прокрутке.
-        val chain = mutableListOf<Node>()
-        while (node != null && chain.size < 10) {
-            chain += node
-            node = node.parent
-        }
-        if (lastAction != (old to left)) for (id in actions) for (item in chain) {
-            if (item.actionList.any { it.id == id } && item.performAction(id)) {
-                lastAction = old to left
-                log("команда страницы $id")
-                return true
-            }
-        }
-        lastAction = null
+        val current = frame()?.takeIf { it.capture.page == old } ?: return false
         if (holder.context !== service || !holder.isAttachedToWindow) return false
         val wm = service.getSystemService(WindowManager::class.java)
         val params = holder.layoutParams as? WindowManager.LayoutParams ?: return false
         if (params.type != WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) return false
+        current.selected?.let { node ->
+            if (node.actionList.any { it.id == Node.ACTION_SET_SELECTION }) {
+                val end = node.textSelectionEnd
+                node.performAction(Node.ACTION_SET_SELECTION,android.os.Bundle().apply {
+                    putInt(Node.ACTION_ARGUMENT_SELECTION_START_INT,end)
+                    putInt(Node.ACTION_ARGUMENT_SELECTION_END_INT,end)
+                })
+            }
+        }
+        val ownWindow = holder.createAccessibilityNodeInfo().windowId
         val flags = params.flags
         try {
-            // Один жест сквозь своё окно. Окно остаётся видимым, поля не пересоздаются.
+            // Один горизонтальный жест. Scroll Forward у родителя WebView может сменить
+            // целую главу или подтвердить прокрутку, не перевернув страницу.
             params.flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             wm.updateViewLayout(holder,params)
-            delay(65)
+            delay(120)
             if (!holder.isAttachedToWindow) return false
-            val web = frame()?.takeIf { it.page == old }?.web ?: return false
-            val area = Rect().also { web.getBoundsInScreen(it) }
-            val dm = service.resources.displayMetrics
-            if (!area.intersect(0,0,dm.widthPixels,dm.heightPixels) ||
-                area.width() < dm.widthPixels * .5f || area.height() < dm.heightPixels * .3f) return false
-            val y = area.exactCenterY()
+            val area = frame()?.takeIf { it.capture.page == old }?.area ?: return false
+            if (area.height() < service.resources.displayMetrics.heightPixels * .3f) return false
             val dx = area.width() * (if (left) -.27f else .27f)
-            // Не посылаем жест в клавиатуру, панель выделения или системный диалог.
-            val pathArea = Rect((area.exactCenterX()-kotlin.math.abs(dx)).toInt(),y.toInt(),
-                (area.exactCenterX()+kotlin.math.abs(dx)).toInt(),y.toInt()+1)
             val windows = service.windows
-            if (windows.none { it.id == old.window }) return false
-            for (w in windows.takeWhile { it.id != old.window }) {
-                if (w.type == Window.TYPE_ACCESSIBILITY_OVERLAY && w.root?.packageName?.toString() == service.packageName) continue
-                if (Rect.intersects(pathArea,Rect().also { w.getBoundsInScreen(it) })) return false
+            if (windows.none { it.id == old.window && it.type == Window.TYPE_APPLICATION }) return false
+            val obstacles = windows.takeWhile { it.id != old.window }.filterNot {
+                it.type == Window.TYPE_ACCESSIBILITY_OVERLAY && (it.id == ownWindow ||
+                    it.root?.packageName?.toString() == service.packageName)
+            }.map { w -> Rect().also { w.getBoundsInScreen(it) } }
+            // Выбираем свободную полосу в обход панели выделения и клавиатуры.
+            val y = listOf(.5f,.7f,.3f,.6f,.4f).map { area.top + area.height()*it }.firstOrNull { y ->
+                val band = Rect((area.exactCenterX()-kotlin.math.abs(dx)).toInt(),y.toInt()-2,
+                    (area.exactCenterX()+kotlin.math.abs(dx)).toInt(),y.toInt()+3)
+                obstacles.none { Rect.intersects(band,it) }
+            } ?: run {
+                log("путь жеста перекрыт, окон выше книги: ${obstacles.size}")
+                return false
             }
             val path = Path().apply { moveTo(area.exactCenterX()+dx,y); lineTo(area.exactCenterX()-dx,y) }
             val gesture = GestureDescription.Builder()
