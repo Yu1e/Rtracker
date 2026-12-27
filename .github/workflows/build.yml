@@ -15,11 +15,11 @@ jobs:
       - name: Fetch and verify source
         run: |
           set -euo pipefail
-          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/src.tgz" "https://codeload.github.com/Yu1e/Rtracker/tar.gz/420c455c8bb48889e0dc77ebccc0333169bb9a93"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/src.tgz" "https://codeload.github.com/Yu1e/Rtracker/tar.gz/e55405e3d341274c45f0d559621266266e7fb06d"
           tar xzf "$RUNNER_TEMP/src.tgz" --strip-components=1
           git init -q
           git add -f .
-          test "$(git write-tree)" = "ac244fae9cba78f5c32109252e4e0faebc54d3f8"
+          test "$(git write-tree)" = "b036d4921d1f604d40d843017dc449ff712c15e8"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -34,6 +34,21 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.6'
+
+      - name: Prepare verified Robolectric SDKs
+        run: |
+          set -euo pipefail
+          fetch_sdk() {
+            local version="$1" digest="$2"
+            local path="org/robolectric/android-all-instrumented/$version/android-all-instrumented-$version.jar"
+            local dest="$HOME/.m2/repository/$path"
+            mkdir -p "$(dirname "$dest")"
+            curl --retry 3 --retry-all-errors -fsSL "https://repo.maven.apache.org/maven2/$path" -o "$dest" ||
+              curl --retry 3 --retry-all-errors -fsSL "https://maven-central.storage-download.googleapis.com/maven2/$path" -o "$dest"
+            echo "$digest  $dest" | sha512sum -c
+          }
+          fetch_sdk 12-robolectric-7732740-i6 d3110bd1faa7dfa28ce3a2896475f91b02ba1e4b4e98b4d0f22df0979c7dc3308f3d16c6edaa7f302836980c4bdd5470571fc11cea60246b94d075a534a4c734
+          fetch_sdk 14-robolectric-10818077-i6 4aa8638a7819b49f23056f17ca345e9411043a5603fed385c18e3d92855494115ea018b8a60140ea54e78e4c5dfd0c28333f26a15c06c6e3a362462d37e77ac5
 
       - name: Build debug APK
         run: |
@@ -62,7 +77,7 @@ jobs:
           if ! gh release view 2.0-test14 >/dev/null 2>&1; then
             gh release create 2.0-test14 "$apk" --prerelease --latest=false \
               --title "трекер R · 2.0-проверка 14" --notes-file "$RUNNER_TEMP/notes.md" \
-              --target "420c455c8bb48889e0dc77ebccc0333169bb9a93"
+              --target "e55405e3d341274c45f0d559621266266e7fb06d"
           fi
           mkdir -p "$RUNNER_TEMP/check"
           curl -fLSs --retry 4 --retry-all-errors -o "$RUNNER_TEMP/check/$apk" "https://github.com/$GH_REPO/releases/download/2.0-test14/$apk"

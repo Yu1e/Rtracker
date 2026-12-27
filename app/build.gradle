@@ -45,6 +45,12 @@ android {
         jvmTarget = '17'
     }
 
+    testOptions {
+        unitTests.all {
+            systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+        }
+    }
+
     buildFeatures {
         viewBinding true
     }
